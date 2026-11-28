@@ -1,0 +1,146 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: OpenSCAD-Rust
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        id: meta
+        shell: pwsh
+        run: |
+          $toml = Get-Content -Raw Cargo.toml
+          if ($toml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not find [workspace.package] version in Cargo.toml"
+          }
+          $cargoVersion = $Matches[1]
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+            if (-not $tag.StartsWith('v')) {
+              throw "Tag '$tag' must start with 'v'"
+            }
+            $tagVersion = $tag.Substring(1)
+            if ($tagVersion -ne $cargoVersion) {
+              throw "Tag version '$tagVersion' (from '$tag') does not match Cargo.toml version '$cargoVersion'"
+            }
+          }
+          $prerelease = ($cargoVersion -match '-').ToString().ToLowerInvariant()
+          "version=$cargoVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$prerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Version: $cargoVersion (prerelease: $prerelease)"
+
+      # rust-toolchain.toml pins the version; rustup installs it on first use.
+      - name: Toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p app -p scadr
+
+      - name: Ensure Inno Setup is installed
+        id: inno
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if (-not $candidates) {
+            choco install innosetup -y
+            $candidates = @(
+              (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { $_ -and (Test-Path $_) }
+          }
+          $iscc = $candidates | Select-Object -First 1
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) not found"
+          }
+          "iscc=$iscc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          & "${{ steps.inno.outputs.iscc }}" "/DAppVersion=${{ steps.meta.outputs.version }}" "installer\${{ env.APP_NAME }}.iss"
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $stage = "out\portable"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "target\release\app.exe" "$stage\${{ env.APP_NAME }}.exe"
+          Copy-Item "target\release\scadr.exe" "$stage\scadr.exe"
+          Copy-Item "LICENSE" "$stage\LICENSE"
+          Copy-Item "README.md" "$stage\README.md"
+          $zipPath = "out\${{ env.APP_NAME }}-$version-portable.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $files = @(
+            "${{ env.APP_NAME }}-$version-setup.exe",
+            "${{ env.APP_NAME }}-$version-portable.zip"
+          )
+          $lines = foreach ($name in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 "out\$name").Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $outPath = Join-Path (Resolve-Path out) 'SHA256SUMS.txt'
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText($outPath, (($lines -join "`n") + "`n"), $utf8NoBom)
+          Get-Content $outPath
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            out/${{ env.APP_NAME }}-${{ steps.meta.outputs.version }}-setup.exe
+            out/${{ env.APP_NAME }}-${{ steps.meta.outputs.version }}-portable.zip
+            out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
