@@ -19,6 +19,7 @@ use crate::customizer::{self, CustomizerEvent, CustomizerState, PersistedCustomi
 use crate::editor::{self, Editor, EditorEvent};
 use crate::selection::{self, Provenance, Selection, SelectionEvent};
 use crate::settings::{self, FrameRate, PanelSide, Settings};
+use crate::update::{self, InstallMode, UpdateEvent, UpdateManager, UpdatePersistence};
 use crate::worker::{ConsoleLine, JobResult, LineKind, Worker, modified_time};
 use viewer::{PickRay, Viewport};
 
@@ -134,6 +135,10 @@ enum Status {
 enum AfterUnsaved {
     Open(PathBuf),
     Quit,
+    InstallUpdate {
+        installer_path: PathBuf,
+        temp_dir: PathBuf,
+    },
 }
 
 pub struct ViewerApp {
@@ -157,6 +162,8 @@ pub struct ViewerApp {
     gpu_name: String,
     settings: Settings,
     settings_open: bool,
+    about_open: bool,
+    update: UpdateManager,
 }
 
 impl ViewerApp {
@@ -168,6 +175,12 @@ impl ViewerApp {
         let info = render_state.adapter.get_info();
         let gpu_name = format!("{} · {:?}", info.name, info.backend);
         log::info!("GPU: {gpu_name}");
+
+        let settings = Settings::load(cc.storage);
+        let mut update = UpdateManager::new(UpdatePersistence::load(cc.storage));
+        if settings.check_updates_at_startup {
+            update.maybe_start_startup_check(&cc.egui_ctx);
+        }
 
         let mut app = Self {
             viewport: Viewport::new(&render_state.device),
@@ -186,8 +199,10 @@ impl ViewerApp {
             last_watch: Instant::now(),
             status: Status::Info("Ready".into()),
             gpu_name,
-            settings: Settings::load(cc.storage),
+            settings,
             settings_open: false,
+            about_open: false,
+            update,
         };
         if let Some(path) = initial {
             app.open(path, &cc.egui_ctx);
@@ -825,6 +840,42 @@ impl ViewerApp {
                 ui.checkbox(&mut self.show_customizer, "Parameters");
                 ui.checkbox(&mut self.show_console, "Console");
             });
+
+            ui.menu_button("Help", |ui| {
+                if let Some(release) = self.update.available_release().cloned() {
+                    if self.update.install_mode() == InstallMode::Installed
+                        && release.setup_asset.is_some()
+                    {
+                        if ui
+                            .add_enabled(
+                                !self.update.is_downloading(),
+                                egui::Button::new(format!("Update to v{}…", release.version)),
+                            )
+                            .clicked()
+                        {
+                            self.update.start_download(ui.ctx());
+                        }
+                    } else if ui
+                        .button(format!("Open release v{}…", release.version))
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&release.html_url));
+                    }
+                    ui.separator();
+                }
+                let can_check = !self.update.is_checking() && !self.update.is_downloading();
+                if ui
+                    .add_enabled(can_check, egui::Button::new("Check for updates…"))
+                    .clicked()
+                {
+                    self.update.start_manual_check(ui.ctx());
+                    self.status = Status::Info("Checking for updates…".into());
+                }
+                ui.separator();
+                if ui.button(format!("About {}", crate::APP_NAME)).clicked() {
+                    self.about_open = true;
+                }
+            });
         });
     }
 
@@ -1079,6 +1130,9 @@ impl ViewerApp {
         });
         if cancel {
             self.unsaved_prompt = None;
+            if let AfterUnsaved::InstallUpdate { temp_dir, .. } = after {
+                update::cleanup_temp_dir(&temp_dir);
+            }
             return;
         }
         let Some(save) = choice else {
@@ -1089,6 +1143,9 @@ impl ViewerApp {
             self.save();
             if self.has_unsaved_code() {
                 // Saving failed: the status bar says why.
+                if let AfterUnsaved::InstallUpdate { temp_dir, .. } = after {
+                    update::cleanup_temp_dir(&temp_dir);
+                }
                 return;
             }
         }
@@ -1098,7 +1155,101 @@ impl ViewerApp {
                 self.close_confirmed = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            AfterUnsaved::InstallUpdate {
+                installer_path,
+                temp_dir,
+            } => {
+                self.launch_installer_and_quit(&installer_path, &temp_dir, ctx);
+            }
         }
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        match self.update.poll() {
+            UpdateEvent::None => {}
+            UpdateEvent::StatusInfo(msg) => self.status = Status::Info(msg),
+            UpdateEvent::StatusError(msg) => self.status = Status::Error(msg),
+            UpdateEvent::ReadyToInstall {
+                installer_path,
+                temp_dir,
+            } => {
+                if self.has_unsaved_code() {
+                    self.unsaved_prompt = Some(AfterUnsaved::InstallUpdate {
+                        installer_path,
+                        temp_dir,
+                    });
+                } else {
+                    self.launch_installer_and_quit(&installer_path, &temp_dir, ctx);
+                }
+            }
+        }
+    }
+
+    fn launch_installer_and_quit(
+        &mut self,
+        installer_path: &Path,
+        temp_dir: &Path,
+        ctx: &egui::Context,
+    ) {
+        match update::spawn_silent_installer(installer_path) {
+            Ok(()) => {
+                self.close_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                update::cleanup_temp_dir(temp_dir);
+                self.status = Status::Error(format!("Cannot start update installer: {err}"));
+            }
+        }
+    }
+
+    fn update_notice_banner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(release) = self.update.notice_release().cloned() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "A new version (v{}) is available.",
+                release.version
+            ));
+            if self.update.install_mode() == InstallMode::Installed && release.setup_asset.is_some()
+            {
+                if ui
+                    .button(format!("Update to v{}", release.version))
+                    .clicked()
+                {
+                    self.update.start_download(ctx);
+                }
+                if ui.button("Release notes").clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(&release.html_url));
+                }
+            } else if ui.button("Open release page").clicked() {
+                ctx.open_url(egui::OpenUrl::new_tab(&release.html_url));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Dismiss").clicked() {
+                    self.update.dismiss_notice();
+                }
+            });
+        });
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.about_open;
+        egui::Window::new(format!("About {}", crate::APP_NAME))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.heading(format!("{} v{}", crate::APP_NAME, crate::APP_VERSION));
+                ui.add_space(4.0);
+                ui.label(env!("CARGO_PKG_DESCRIPTION"));
+                ui.add_space(8.0);
+                ui.label("License: GPL-3.0-or-later");
+                ui.hyperlink_to(update::repository_url(), update::repository_url());
+            });
+        self.about_open = open;
     }
 
     /// Closing the window with unsaved code asks first.
@@ -1114,17 +1265,27 @@ impl ViewerApp {
 
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let busy = self.loading_mesh.is_some()
+            let downloading = self.update.download_status_text();
+            let busy = downloading.is_some()
+                || self.update.is_checking()
+                || self.loading_mesh.is_some()
                 || self.document.as_ref().is_some_and(|d| d.pending.is_some());
             if busy {
                 ui.spinner();
             }
-            match &self.status {
-                Status::Info(text) => {
-                    ui.label(text);
+            if let Some(text) = downloading {
+                ui.label(text);
+                if ui.small_button("Cancel").clicked() {
+                    self.update.cancel_download();
                 }
-                Status::Error(text) => {
-                    ui.colored_label(ui.visuals().error_fg_color, text);
+            } else {
+                match &self.status {
+                    Status::Info(text) => {
+                        ui.label(text);
+                    }
+                    Status::Error(text) => {
+                        ui.colored_label(ui.visuals().error_fg_color, text);
+                    }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1169,6 +1330,7 @@ impl eframe::App for ViewerApp {
         let ctx = ui.ctx().clone();
         self.poll_mesh_loading();
         self.poll_worker();
+        self.poll_update(&ctx);
         self.watch_files(&ctx);
         self.handle_dropped_files(&ctx);
         self.handle_shortcuts(&ctx);
@@ -1222,9 +1384,13 @@ impl eframe::App for ViewerApp {
                 settings::settings_ui(ui, &mut self.settings);
             });
         self.settings_open = open;
+        self.about_window(&ctx);
         self.unsaved_prompt(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        if self.update.notice_release().is_some() {
+            egui::Panel::top("update_notice").show(ui, |ui| self.update_notice_banner(ui, &ctx));
+        }
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.show_console {
             egui::Panel::bottom("console")
@@ -1276,6 +1442,7 @@ impl eframe::App for ViewerApp {
         }
         eframe::set_value(storage, settings::STORAGE_KEY, &self.settings);
         eframe::set_value(storage, customizer::STORAGE_KEY, &self.persisted_customizer);
+        eframe::set_value(storage, update::STORAGE_KEY, self.update.persistence());
     }
 }
 

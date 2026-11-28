@@ -32,6 +32,8 @@ pub struct Settings {
     pub customizer_side: PanelSide,
     /// Re-render the model while typing, without saving.
     pub live_preview: bool,
+    /// Check GitHub Releases at most once per day on startup.
+    pub check_updates_at_startup: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             frame_rate: FrameRate::default(),
             customizer_side: PanelSide::default(),
             live_preview: true,
+            check_updates_at_startup: true,
         }
     }
 }
@@ -106,4 +109,31 @@ pub fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings) {
         "Update the model while typing (without saving)",
     );
     ui.weak("When off, the model is updated when you save (Ctrl+S) or press F5.");
+
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.heading("Updates");
+    ui.add_space(4.0);
+    ui.checkbox(
+        &mut settings.check_updates_at_startup,
+        "Check for updates at startup",
+    );
+    ui.weak("Checks GitHub Releases at most once every 24 hours. No personal data is sent.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_without_update_flag_default_to_enabled() {
+        let legacy_json =
+            r#"{"frame_rate":"OnDemand","customizer_side":"Left","live_preview":false}"#;
+        let parsed: Settings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.frame_rate, FrameRate::OnDemand);
+        assert_eq!(parsed.customizer_side, PanelSide::Left);
+        assert!(!parsed.live_preview);
+        assert!(parsed.check_updates_at_startup);
+    }
 }

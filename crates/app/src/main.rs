@@ -6,6 +6,7 @@ mod customizer;
 mod editor;
 mod selection;
 mod settings;
+mod update;
 mod worker;
 
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use eframe::{egui, egui_wgpu};
 use render::{HeadlessGpu, OrbitCamera, Scene};
 
 pub const APP_NAME: &str = "OpenSCAD-Rust";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str = "usage: app [file.scad|file.stl|file.3mf] | app --render-png <input.stl> <output.png> [WIDTHxHEIGHT]";
 
 fn main() -> anyhow::Result<()> {
