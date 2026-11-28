@@ -322,17 +322,9 @@ pub fn rotate_extrude(region: &Planar, p: &RotateParams) -> Result<Option<PolySe
             max_x: max.x,
         });
     }
-    // A profile entirely at x <= 0 is mirrored onto the positive side.
-    let mut region = region.clone();
-    if max.x <= 0.0 {
-        for c in &mut region.contours {
-            for q in c.iter_mut() {
-                q.x = -q.x;
-            }
-            c.reverse();
-        }
-    }
-    let max_x = region.bounds().1.x;
+    // Profiles at x <= 0 keep their negative X coordinates so partial
+    // revolutions sweep on the `-X` side (`(-r, 0)` at angle 0), like OpenSCAD.
+    let max_x = min.x.abs().max(max.x.abs());
     let angle = p.angle.clamp(-360.0, 360.0);
     let full = angle.abs() >= 360.0;
     let n = fragments(max_x, &p.tessellation);
