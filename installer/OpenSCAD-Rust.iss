@@ -75,6 +75,38 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: ShouldRelaunch
 
 [Code]
+const
+  SYNCHRONIZE = $00100000;
+  WAIT_SECONDS = 30;
+
+function OpenProcess(DesiredAccess: Cardinal; InheritHandle: Boolean; ProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+{ /WAITPID=<pid>: the app that started this update quits right after; wait
+  for it (at most WAIT_SECONDS) before files are replaced, so it is not
+  reported as "in use". Other running copies are closed politely by
+  CloseApplications, never forced: they may hold unsaved work. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Pid: Cardinal;
+  Handle: THandle;
+begin
+  Result := '';
+  Pid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if Pid = 0 then
+    Exit;
+  Handle := OpenProcess(SYNCHRONIZE, False, Pid);
+  if Handle <> 0 then
+  begin
+    WaitForSingleObject(Handle, WAIT_SECONDS * 1000);
+    CloseHandle(Handle);
+  end;
+end;
+
 function ShouldRelaunch: Boolean;
 var
   I: Integer;

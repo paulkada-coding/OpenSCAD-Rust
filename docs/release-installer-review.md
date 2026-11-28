@@ -63,3 +63,22 @@ All checks below ran after the final code/doc edits (with `$env:CMAKE_GENERATOR 
 - **GitHub Actions execution**: Not triggered on GitHub (pushing, tagging, and creating releases were forbidden by task rules). The YAML structure was checked by inspection and the PowerShell packaging steps were executed locally.
 - **Interactive GUI click-through**: The Help menu, About window, notice banner, and status-bar Cancel button were verified by compilation and unit/local-HTTP tests rather than driving live mouse clicks in a desktop window.
 - **Linux desktop build**: Only Windows MSVC and `wasm32-unknown-unknown` were built locally (`winresource` in `crates/app/Cargo.toml` and `build.rs` is gated with `cfg(windows)`).
+
+## Claude's review (2026-11-28)
+
+Fixes applied on top of the branch:
+
+- **No `/FORCECLOSEAPPLICATIONS`.** It would kill *any* running copy of the app, including a second
+  window with unsaved edits. The app now passes `/WAITPID=<its pid>` and the installer
+  (`PrepareToInstall`, `OpenProcess` + `WaitForSingleObject` from kernel32) waits up to 30 s for
+  that process to quit before files are replaced. Other copies are only closed politely
+  (`/CLOSEAPPLICATIONS`); if one stays open the update stops with exit code 5 and changes nothing.
+  Tested locally with Inno Setup 6.7.3: 0.1.0 install → 0.1.1 silent update with `/WAITPID`
+  (exit 0, relaunched) → update with another window open (exit 5, window alive, version
+  unchanged) → uninstall (folder and registry key removed).
+- `OPENSCAD_RUST_UPDATE_URL` is honored only in debug builds.
+- Downloaded asset names must be plain file names and download URLs must be HTTPS (plain HTTP
+  only in debug builds, for the tests' local server); new unit test.
+
+Known limitation: when another window of the app blocks a silent update, nothing tells the user
+(the updating window has already closed); restarting the app shows the update notice again.

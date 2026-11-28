@@ -42,7 +42,7 @@ To test the full CI release build without creating a GitHub Release or pushing a
    ```powershell
    & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 installer\OpenSCAD-Rust.iss
    ```
-   This produces `out\OpenSCAD-Rust-0.1.0-setup.exe`. The installer installs per user under `%LOCALAPPDATA%\Programs\OpenSCAD-Rust` (`PrivilegesRequired=lowest`) and supports silent in-app updates with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /RELAUNCH`.
+   This produces `out\OpenSCAD-Rust-0.1.0-setup.exe`. The installer installs per user under `%LOCALAPPDATA%\Programs\OpenSCAD-Rust` (`PrivilegesRequired=lowest`) and supports silent in-app updates with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /RELAUNCH /WAITPID=<pid>`: the installer waits for the updating app to quit, and never force-closes other open windows of the app (they may hold unsaved work; the update then stops without changing anything).
 
 ## Windows SmartScreen (unsigned binaries)
 
@@ -50,4 +50,4 @@ The executables and installer are **not code-signed** yet. On the first launch o
 
 ## Developer-only update testing (`OPENSCAD_RUST_UPDATE_URL`)
 
-The in-app updater (`crates/app/src/update.rs`) queries `https://api.github.com/repos/paulkada-coding/OpenSCAD-Rust/releases/latest`. For local end-to-end testing against a fake release server without hitting GitHub, developers can set the `OPENSCAD_RUST_UPDATE_URL` environment variable to a local HTTP URL serving a GitHub-style `releases/latest` JSON payload (pointing at a local `-setup.exe` and `SHA256SUMS.txt`). Never set this variable in packaged releases.
+The in-app updater (`crates/app/src/update.rs`) queries `https://api.github.com/repos/paulkada-coding/OpenSCAD-Rust/releases/latest`. For local end-to-end testing against a fake release server without hitting GitHub, developers can set the `OPENSCAD_RUST_UPDATE_URL` environment variable to a local HTTP URL serving a GitHub-style `releases/latest` JSON payload (pointing at a local `-setup.exe` and `SHA256SUMS.txt`). The variable is honored only in debug builds (release builds always use GitHub, and require HTTPS downloads).

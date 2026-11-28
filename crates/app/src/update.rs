@@ -1,7 +1,7 @@
 //! In-app update check, verified installer download, and silent relaunch.
 //!
 //! Talks only to the public GitHub Releases API (or `OPENSCAD_RUST_UPDATE_URL`
-//! in developer testing) with a generic `User-Agent`, no tokens, and no
+//! in debug builds, for developer testing) with a generic `User-Agent`, no tokens, and no
 //! telemetry. Self-update runs only when the app is installed via Inno Setup
 //! (detected by `unins000.exe` next to the executable); portable or `cargo run`
 //! copies offer a link to the release page instead.
@@ -44,12 +44,26 @@ pub fn repository_url() -> String {
 }
 
 fn latest_release_api_url() -> String {
-    if let Ok(override_url) = std::env::var(OVERRIDE_URL_ENV)
+    // Honored only in debug builds: a released app must never be pointed at
+    // another update server by an environment variable.
+    if cfg!(debug_assertions)
+        && let Ok(override_url) = std::env::var(OVERRIDE_URL_ENV)
         && !override_url.trim().is_empty()
     {
         return override_url;
     }
     format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
+}
+
+/// An asset name that is safe as a file name in the download folder.
+fn is_safe_asset_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
+}
+
+/// Downloads must use HTTPS; plain HTTP is accepted only in debug builds
+/// (the tests' local fake server).
+fn is_allowed_download_url(url: &str) -> bool {
+    url.starts_with("https://") || (cfg!(debug_assertions) && url.starts_with("http://"))
 }
 
 /// Persisted startup-check timestamps and announced versions (`eframe` storage).
@@ -346,6 +360,14 @@ pub fn download_and_verify_release(
             "Release does not include {CHECKSUMS_ASSET_NAME}; refusing unverified download."
         ));
     };
+    if !is_safe_asset_name(&setup.name) {
+        return DownloadOutcome::Error(format!("Invalid installer name '{}'.", setup.name));
+    }
+    if !is_allowed_download_url(&setup.download_url)
+        || !is_allowed_download_url(&checksums.download_url)
+    {
+        return DownloadOutcome::Error("Refusing to download the update without HTTPS.".into());
+    }
 
     let temp_dir = match create_fresh_temp_dir() {
         Ok(dir) => dir,
@@ -523,7 +545,10 @@ fn create_fresh_temp_dir() -> std::io::Result<PathBuf> {
 }
 
 /// Launches the verified Inno Setup installer silently with `/RELAUNCH` so it
-/// upgrades in place and restarts `OpenSCAD-Rust.exe`.
+/// upgrades in place and restarts `OpenSCAD-Rust.exe`. `/WAITPID` makes the
+/// installer wait for this process to quit (the caller closes the app right
+/// after). No `/FORCECLOSEAPPLICATIONS`: another open window of the app may
+/// hold unsaved work, so the update fails rather than killing it.
 pub fn spawn_silent_installer(installer_path: &Path) -> std::io::Result<()> {
     Command::new(installer_path)
         .args([
@@ -531,9 +556,9 @@ pub fn spawn_silent_installer(installer_path: &Path) -> std::io::Result<()> {
             "/SUPPRESSMSGBOXES",
             "/NORESTART",
             "/CLOSEAPPLICATIONS",
-            "/FORCECLOSEAPPLICATIONS",
             "/RELAUNCH",
         ])
+        .arg(format!("/WAITPID={}", std::process::id()))
         .spawn()?;
     Ok(())
 }
@@ -916,6 +941,19 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *OpenSCAD-Rust-
         File::create(dir.join("unins000.exe")).unwrap();
         assert!(is_installed_dir(&dir));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsafe_asset_names_and_urls() {
+        assert!(is_safe_asset_name("OpenSCAD-Rust-0.2.0-setup.exe"));
+        for bad in ["", "..", "..\\evil.exe", "a/b.exe", "C:evil.exe"] {
+            assert!(!is_safe_asset_name(bad), "{bad:?}");
+        }
+        assert!(is_allowed_download_url(
+            "https://github.com/x/releases/download/v1/a.exe"
+        ));
+        assert!(!is_allowed_download_url("ftp://example.com/a.exe"));
+        assert!(!is_allowed_download_url("file:///C:/a.exe"));
     }
 
     #[test]

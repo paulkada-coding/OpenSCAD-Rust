@@ -270,6 +270,10 @@ Principles:
     Help menu ("Check for updates…", "About OpenSCAD-Rust").
   - GitHub Release workflow (`.github/workflows/release.yml`) for `v*` tags and `workflow_dispatch` dry-runs;
     documentation in `docs/release.md`, `README.md`, and `docs/release-installer-review.md`.
+  - Claude's review: no `/FORCECLOSEAPPLICATIONS` (it would kill another window with unsaved work);
+    the installer waits for the updating app (`/WAITPID`) instead; update URL override only in debug
+    builds; HTTPS and plain-file-name checks on downloads. Installer tested locally (install, silent
+    update, blocked update, uninstall). No release published yet: the workflow has not run on GitHub.
 
 ## Notes for the next milestones
 
