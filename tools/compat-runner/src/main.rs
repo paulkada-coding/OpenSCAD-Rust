@@ -402,8 +402,13 @@ fn run_binary(
             Err(e) => return Err(format!("wait failed: {e}")),
         }
     };
-    let _ = out_thread.join();
-    let stderr = err_thread.join().unwrap_or_default();
+    let stdout = out_thread.join().unwrap_or_default();
+    let mut stderr = err_thread.join().unwrap_or_default();
+    // On Windows, `openscad.com` (the console wrapper) writes messages to
+    // stdout instead of stderr; fall back to stdout when stderr is empty.
+    if stderr.is_empty() && !stdout.is_empty() {
+        stderr = stdout;
+    }
     let output = std::fs::read(out_path).ok();
     Ok(RawRun {
         stderr,
