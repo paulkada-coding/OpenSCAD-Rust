@@ -254,7 +254,8 @@ Principles:
   (unit ignored, 32-bit coordinates; 2 new geometry cases, **42/60/1**). Our 3MF files were read
   back by OpenSCAD (lib3mf) with the same triangle counts, including `porta_carte` (48 KB vs
   216 KB binary STL). Deliberate differences from OpenSCAD (opaque colors, cut faces not green):
-  `docs/openscad-behavior.md` §16.6b. Not yet tried by the user in a slicer.
+  `docs/openscad-behavior.md` §16.6b. Verified by the user in their slicer the same day; merged into `main`
+  (fast-forward).
 
 ## Notes for the next milestones
 
