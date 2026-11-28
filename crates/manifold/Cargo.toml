@@ -12,7 +12,7 @@ links = "manifold"
 build = "build.rs"
 
 [dependencies]
-geometry = { version = "0.1.0", path = "../geometry" }
+geometry = { version = "0.2.0", path = "../geometry" }
 thiserror = "2.0.21"
 
 [build-dependencies]

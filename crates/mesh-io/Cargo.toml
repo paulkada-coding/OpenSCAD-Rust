@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-geometry = { version = "0.1.0", path = "../geometry" }
+geometry = { version = "0.2.0", path = "../geometry" }
 crc32fast = "1.5.3"
 miniz_oxide = "0.9.1"
 roxmltree = "0.21.2"

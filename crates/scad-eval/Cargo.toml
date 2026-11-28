@@ -6,10 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-geometry = { version = "0.1.0", path = "../geometry" }
+geometry = { version = "0.2.0", path = "../geometry" }
 rustc-hash = "2.1.3"
-scad-font = { version = "0.1.0", path = "../scad-font" }
-scad-syntax = { version = "0.1.0", path = "../scad-syntax" }
+scad-font = { version = "0.2.0", path = "../scad-font" }
+scad-syntax = { version = "0.2.0", path = "../scad-syntax" }
 stacker = "0.1.25"
 
 [lints]

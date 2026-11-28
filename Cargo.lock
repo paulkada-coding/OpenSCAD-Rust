@@ -255,7 +255,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "compat-runner"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geometry",
  "mesh-io",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "geometry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
 ]
@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "manifold"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cc",
  "cmake",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "geometry",
@@ -2255,7 +2255,7 @@ dependencies = [
 
 [[package]]
 name = "mesher"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geometry",
  "manifold",
@@ -3228,7 +3228,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "geometry",
@@ -3445,7 +3445,7 @@ dependencies = [
 
 [[package]]
 name = "scad-customizer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geometry",
  "scad-syntax",
@@ -3456,7 +3456,7 @@ dependencies = [
 
 [[package]]
 name = "scad-eval"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geometry",
  "rustc-hash 2.1.3",
@@ -3467,7 +3467,7 @@ dependencies = [
 
 [[package]]
 name = "scad-font"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdb",
  "rustybuzz",
@@ -3476,7 +3476,7 @@ dependencies = [
 
 [[package]]
 name = "scad-syntax"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "logos",
  "rowan",
@@ -3485,7 +3485,7 @@ dependencies = [
 
 [[package]]
 name = "scadr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geometry",
  "mesh-io",
@@ -4310,7 +4310,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
  "egui-wgpu",
@@ -4555,7 +4555,7 @@ dependencies = [
 
 [[package]]
 name = "web-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "geometry",

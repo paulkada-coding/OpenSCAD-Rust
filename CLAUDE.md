@@ -273,7 +273,8 @@ Principles:
   - Claude's review: no `/FORCECLOSEAPPLICATIONS` (it would kill another window with unsaved work);
     the installer waits for the updating app (`/WAITPID`) instead; update URL override only in debug
     builds; HTTPS and plain-file-name checks on downloads. Installer tested locally (install, silent
-    update, blocked update, uninstall). No release published yet: the workflow has not run on GitHub.
+    update, blocked update, uninstall). Merged into `main`; version bumped to **0.2.0** and tagged
+    `v0.2.0`, the first GitHub release (cut with `docs/release.md`).
 
 ## Notes for the next milestones
 

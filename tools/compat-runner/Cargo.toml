@@ -8,8 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
-geometry = { version = "0.1.0", path = "../../crates/geometry" }
-mesh-io = { version = "0.1.0", path = "../../crates/mesh-io" }
+geometry = { version = "0.2.0", path = "../../crates/geometry" }
+mesh-io = { version = "0.2.0", path = "../../crates/mesh-io" }
 
 [lints]
 workspace = true
