@@ -7,12 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-geometry = { version = "0.2.0", path = "../geometry" }
-mesh-io = { version = "0.2.0", path = "../mesh-io" }
-mesher = { version = "0.2.0", path = "../mesher" }
-scad-customizer = { version = "0.2.0", path = "../scad-customizer" }
-scad-syntax = { version = "0.2.0", path = "../scad-syntax" }
-scad-eval = { version = "0.2.0", path = "../scad-eval" }
+geometry = { version = "0.2.1", path = "../geometry" }
+mesh-io = { version = "0.2.1", path = "../mesh-io" }
+mesher = { version = "0.2.1", path = "../mesher" }
+scad-customizer = { version = "0.2.1", path = "../scad-customizer" }
+scad-syntax = { version = "0.2.1", path = "../scad-syntax" }
+scad-eval = { version = "0.2.1", path = "../scad-eval" }
 
 [lints]
 workspace = true

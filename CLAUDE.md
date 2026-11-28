@@ -300,6 +300,9 @@ Principles:
   params 17/17, geometry 51/60/1, BOSL2 tests 1021/1025 (current clone), MCAD unchanged. Details
   and open points in `docs/m6-bosl2-geometry-review.md`. Libraries on this PC:
   `C:\Software\OpenSCAD-libraries\{BOSL2,MCAD}`.
+- 2026-11-29: `viewport-colors` and `m6-bosl2-geometry` merged into `main` (fast-forward) without
+  a prior try in the app, on the user's request; version bumped to **0.2.1** and tagged `v0.2.1`
+  (the user can test the in-app update from an installed v0.2.0).
 
 ## Notes for the next milestones
 

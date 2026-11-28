@@ -10,7 +10,7 @@
 #define MyAppURL "https://github.com/paulkada-coding/OpenSCAD-Rust"
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.2.1"
 #endif
 
 #ifndef BinaryDir
