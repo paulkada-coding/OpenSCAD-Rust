@@ -563,21 +563,31 @@ impl<'a> Evaluator<'a> {
         if children.first().is_none_or(|g| g.dim().is_none()) {
             return Geom::Empty;
         }
+        // Observed (OpenSCAD Nightly): `difference()` with >1 child forces the
+        // first 3D child through Manifold even when remaining children are
+        // empty or dimension-ignored; only a sole child stays a PolySet.
+        let had_subtrahends = children.len() > 1;
         let mut children = self.filter_dim(children, source, None);
-        if children.len() == 1 {
-            return children.pop().unwrap_or_default();
-        }
         if children[0].dim() == Some(2) {
+            if children.len() == 1 {
+                return children.pop().unwrap_or_default();
+            }
             let mut items: Vec<Planar> = children.into_iter().filter_map(into_planar).collect();
             let first = items.remove(0);
             planar_geom(planar::difference(&first, &items))
         } else {
+            if !had_subtrahends {
+                return children.pop().unwrap_or_default();
+            }
             let mut iter = children.into_iter();
             let Some(first) = iter.next().and_then(|g| self.kernel_solid(g)) else {
                 return Geom::Empty;
             };
             let mut solids = vec![first];
             solids.extend(iter.filter_map(|g| self.kernel_solid(g)));
+            if solids.len() == 1 {
+                return Geom::Solid(solids.pop().unwrap());
+            }
             solid_geom(Manifold::batch_boolean(&solids, OpType::Subtract))
         }
     }
