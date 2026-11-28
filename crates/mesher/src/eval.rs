@@ -216,15 +216,23 @@ impl<'a> Evaluator<'a> {
                                 ),
                                 None,
                             );
-                            self.error("[manifold] Input mesh is not closed!", None);
-                            self.error(
-                                format!(
-                                    "[manifold] Surface_mesh -> Manifold conversion failed: {}",
-                                    error_name(err)
-                                ),
-                                None,
-                            );
-                            return None;
+                            let repaired = (err == manifold::Error::NotManifold)
+                                .then(|| crate::polyset::repair_closed_orientation(&mesh))
+                                .flatten()
+                                .and_then(|r| Manifold::from_mesh_merged(&r).ok());
+                            if let Some(m) = repaired {
+                                m
+                            } else {
+                                self.error("[manifold] Input mesh is not closed!", None);
+                                self.error(
+                                    format!(
+                                        "[manifold] Surface_mesh -> Manifold conversion failed: {}",
+                                        error_name(err)
+                                    ),
+                                    None,
+                                );
+                                return None;
+                            }
                         }
                     },
                 };

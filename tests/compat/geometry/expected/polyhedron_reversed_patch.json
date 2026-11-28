@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "exit_code": 0,
+  "top_level": null,
+  "log": "WARNING: PolySet -> Manifold conversion failed: NotManifold\nTrying to repair and reconstruct mesh..\n",
+  "geometry": {
+    "triangles": 24,
+    "vertices": 16,
+    "volume": 1001,
+    "area": 606,
+    "bbox_min": [0, 0, 0],
+    "bbox_max": [21, 10, 10],
+    "manifold": true,
+    "open_edges": 0,
+    "nonmanifold_edges": 0,
+    "degenerate_triangles": 0,
+    "components": 2,
+    "euler": 4,
+    "genus": -1,
+    "vertex_hash": "fnv1a64:a8274f1270237e79",
+    "triangle_hash": "fnv1a64:aa5378d49cf82873",
+    "vertex_list": [
+      [0, 0, 0],
+      [0, 0, 10],
+      [0, 10, 0],
+      [0, 10, 10],
+      [10, 0, 0],
+      [10, 0, 10],
+      [10, 10, 0],
+      [10, 10, 10],
+      [20, 0, 0],
+      [20, 0, 1],
+      [20, 1, 0],
+      [20, 1, 1],
+      [21, 0, 0],
+      [21, 0, 1],
+      [21, 1, 0],
+      [21, 1, 1]
+    ]
+  }
+}
