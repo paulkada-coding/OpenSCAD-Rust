@@ -11,6 +11,16 @@ compatibility tests.
 > are verified automatically against OpenSCAD. Final name, editor and AI assistant are still to
 > come (see [Roadmap](#roadmap)).
 
+## Download
+
+Pre-built Windows binaries are published on the [GitHub Releases](https://github.com/paulkada-coding/OpenSCAD-Rust/releases) page:
+
+- **Installer (`OpenSCAD-Rust-<version>-setup.exe`)** — recommended. Installs per user into `%LOCALAPPDATA%\Programs\OpenSCAD-Rust` without administrator rights, adds a Start menu shortcut (desktop shortcut and `.scad` file association are optional), includes `scadr.exe`, and supports one-click in-app updates.
+- **Portable ZIP (`OpenSCAD-Rust-<version>-portable.zip`)** — extract anywhere and run `OpenSCAD-Rust.exe` (`scadr.exe` is included). Portable copies notify you when a new version is out and link to the Releases page.
+- **Checksums (`SHA256SUMS.txt`)** — SHA-256 digests for both packages.
+
+> **Note (Windows SmartScreen):** The executables and installer are not code-signed yet. On first run, Windows may show *"Windows protected your PC"*; click **More info → Run anyway**.
+
 ## Why
 
 - **Native interpreter**, not a wrapper around OpenSCAD: every triangle knows which line of code
