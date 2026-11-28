@@ -128,21 +128,23 @@ fn default_slices(region: &Planar, p: &LinearParams, scale: DVec2) -> u32 {
 }
 
 /// Subdivisions of a profile edge on curved walls: `$fs` along the edge
-/// (longest of its bottom and top copies), at most a quarter of the circle
-/// fragments (`$fn / 4` or `360 / $fa / 4`). Fitted to OpenSCAD's twisted
-/// extrusions; for non-uniform scale OpenSCAD splits differently.
-fn edge_segments(a: DVec2, b: DVec2, p: &LinearParams, scale: DVec2) -> u32 {
+/// (longest of its bottom and top copies), capped by the edge's share of
+/// the contour's total fragment budget (`$fn` or `360 / $fa`).
+fn edge_segments(len: f64, perimeter: f64, p: &LinearParams) -> u32 {
     let seg = &p.tessellation;
-    let len = (b - a).length().max(((b - a) * scale).length());
-    let quarter = if seg.fn_ > 0.0 {
-        (seg.fn_.max(3.0) / 4.0).floor()
+    if perimeter <= 0.0 {
+        return 1;
+    }
+    let total = if seg.fn_ > 0.0 {
+        seg.fn_.max(3.0)
     } else {
-        (360.0 / seg.fa / 4.0).floor()
+        360.0 / seg.fa
     };
+    let budget = (total * len / perimeter).floor();
     let n = if seg.fn_ > 0.0 {
-        quarter
+        budget
     } else {
-        (len / seg.fs).round().min(quarter)
+        (len / seg.fs).round().min(budget)
     };
     clamp_count(n).max(1)
 }
@@ -154,14 +156,19 @@ fn edge_counts(region: &Planar, p: &LinearParams, scale: DVec2) -> Vec<Vec<u32>>
         .contours
         .iter()
         .map(|c| {
-            (0..c.len())
+            if !curved {
+                return vec![1; c.len()];
+            }
+            let lengths: Vec<f64> = (0..c.len())
                 .map(|k| {
-                    if curved {
-                        edge_segments(c[k], c[(k + 1) % c.len()], p, scale)
-                    } else {
-                        1
-                    }
+                    let d = c[(k + 1) % c.len()] - c[k];
+                    d.length().max((d * scale).length())
                 })
+                .collect();
+            let perimeter: f64 = lengths.iter().sum();
+            lengths
+                .into_iter()
+                .map(|len| edge_segments(len, perimeter, p))
                 .collect()
         })
         .collect()
