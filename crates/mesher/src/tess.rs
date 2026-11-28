@@ -138,6 +138,16 @@ pub fn convex_face(face: &[DVec3]) -> Option<Vec<[usize; 3]>> {
     if !any {
         return None;
     }
+    if pts.len() == 4 {
+        let d02 = face[0].distance_squared(face[2]);
+        let d13 = face[1].distance_squared(face[3]);
+        if d02 < d13 {
+            return Some(vec![[0, 1, 2], [0, 2, 3]]);
+        }
+        if d13 < d02 {
+            return Some(vec![[1, 2, 3], [1, 3, 0]]);
+        }
+    }
     Some(monotone(&pts))
 }
 
@@ -248,6 +258,21 @@ mod tests {
         ];
         assert_eq!(
             sorted(convex_face(&front).unwrap()),
+            vec![[0, 1, 2], [0, 2, 3]]
+        );
+    }
+
+    #[test]
+    fn skew_quads_use_shorter_diagonal() {
+        let trapezoid = [
+            DVec3::new(0.0, 5.0, 15.0),
+            DVec3::new(0.25, 5.25, 15.0),
+            DVec3::new(4.75, 5.25, 15.0),
+            DVec3::new(5.25, 5.0, 15.0),
+        ];
+        // Diagonal 0-2 is strictly shorter than 1-3.
+        assert_eq!(
+            sorted(convex_face(&trapezoid).unwrap()),
             vec![[0, 1, 2], [0, 2, 3]]
         );
     }
