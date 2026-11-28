@@ -134,7 +134,7 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Verdict::Exact => "EXACT",
             Verdict::Equivalent => "EQUIVALENT",
@@ -156,7 +156,7 @@ pub struct GeoOutcome {
 }
 
 impl GeoOutcome {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         GeoOutcome {
             name: name.to_string(),
             verdict: Verdict::Exact,
@@ -172,7 +172,7 @@ fn stl_path(dir: &Path, case: &Case) -> std::path::PathBuf {
 }
 
 /// Runs a binary on a case and turns its output into a [`Record`].
-fn record_case(
+pub fn record_case(
     exe: &Path,
     o: &Options,
     case: &Case,
@@ -180,7 +180,14 @@ fn record_case(
     outcome: &mut GeoOutcome,
 ) -> Option<Record> {
     let start = Instant::now();
-    let run = run_binary(exe, case, &stl_path(dir, case), EXPORT_ARGS, o.timeout);
+    let run = run_binary(
+        exe,
+        case,
+        &stl_path(dir, case),
+        EXPORT_ARGS,
+        o.timeout,
+        o.library_path.as_deref(),
+    );
     outcome.elapsed = start.elapsed();
     let run = match run {
         Ok(run) => run,
@@ -238,8 +245,26 @@ pub fn check_case(o: &Options, case: &Case) -> GeoOutcome {
 
 /// Compares two records and fills verdict, detail and report.
 pub fn compare(o: &Options, expected: &Record, actual: &Record, outcome: &mut GeoOutcome) {
+    compare_with_bucket(o, expected, actual, outcome);
+}
+
+/// Like [`compare`], and returns the first differing metric or failure
+/// category when the verdict is [`Verdict::Fail`].
+pub fn compare_with_bucket(
+    o: &Options,
+    expected: &Record,
+    actual: &Record,
+    outcome: &mut GeoOutcome,
+) -> Option<String> {
     let mut problems: Vec<String> = Vec::new();
+    let mut first_bucket: Option<String> = None;
+    let mut push_bucket = |bucket: &str| {
+        if first_bucket.is_none() {
+            first_bucket = Some(bucket.to_string());
+        }
+    };
     if expected.exit_code != actual.exit_code {
+        push_bucket("exit_code");
         problems.push(format!(
             "exit code {} (expected {})",
             code_text(actual.exit_code),
@@ -247,6 +272,7 @@ pub fn compare(o: &Options, expected: &Record, actual: &Record, outcome: &mut Ge
         ));
     }
     if !o.ignore_log && expected.log != actual.log {
+        push_bucket("log");
         problems.push("log differs".into());
         outcome.report.push_str(&diff::unified_diff(
             &expected.log,
@@ -259,6 +285,7 @@ pub fn compare(o: &Options, expected: &Record, actual: &Record, outcome: &mut Ge
     match (&expected.geometry, &actual.geometry) {
         (None, None) => {
             if expected.top_level != actual.top_level {
+                push_bucket("top_level");
                 problems.push(format!(
                     "{:?} (expected {:?})",
                     actual.top_level.as_deref().unwrap_or("-"),
@@ -266,21 +293,35 @@ pub fn compare(o: &Options, expected: &Record, actual: &Record, outcome: &mut Ge
                 ));
             }
         }
-        (Some(_), None) => problems.push(format!(
-            "no geometry written{}",
-            actual
-                .top_level
-                .as_deref()
-                .map(|t| format!(" ({t})"))
-                .unwrap_or_default()
-        )),
-        (None, Some(_)) => problems.push(format!(
-            "geometry written, expected none ({})",
-            expected.top_level.as_deref().unwrap_or("no file")
-        )),
+        (Some(_), None) => {
+            let reason = match actual.top_level.as_deref() {
+                Some(t) if t.contains("not a 3D object") => "no_geometry_not_3d",
+                Some(t) if t.contains("empty") => "no_geometry_empty",
+                _ => "no_geometry",
+            };
+            push_bucket(reason);
+            problems.push(format!(
+                "no geometry written{}",
+                actual
+                    .top_level
+                    .as_deref()
+                    .map(|t| format!(" ({t})"))
+                    .unwrap_or_default()
+            ));
+        }
+        (None, Some(_)) => {
+            push_bucket("unexpected_geometry");
+            problems.push(format!(
+                "geometry written, expected none ({})",
+                expected.top_level.as_deref().unwrap_or("no file")
+            ));
+        }
         (Some(e), Some(a)) => {
             let table = MetricTable::build(e, a, &o.tolerances);
             outcome.report.insert_str(0, &table.render());
+            if let Some(first) = table.first_failure_name() {
+                push_bucket(first);
+            }
             problems.extend(table.failures());
             if e.vertex_hash != a.vertex_hash || e.triangle_hash != a.triangle_hash {
                 equivalent_note = Some(table.summary_of_differences(e, a));
@@ -297,6 +338,7 @@ pub fn compare(o: &Options, expected: &Record, actual: &Record, outcome: &mut Ge
     } else if let Some(note) = equivalent_note {
         outcome.verdict = Verdict::Equivalent;
         outcome.detail = note;
+        first_bucket = None;
     } else {
         outcome.verdict = Verdict::Exact;
         outcome.detail = base.unwrap_or_else(|| {
@@ -305,10 +347,12 @@ pub fn compare(o: &Options, expected: &Record, actual: &Record, outcome: &mut Ge
                 .clone()
                 .unwrap_or_else(|| "no geometry".into())
         });
+        first_bucket = None;
     }
     if outcome.verdict == Verdict::Exact {
         outcome.report.clear();
     }
+    first_bucket
 }
 
 fn code_text(c: Option<i32>) -> String {
@@ -437,6 +481,13 @@ impl MetricTable {
         MetricTable { rows }
     }
 
+    fn first_failure_name(&self) -> Option<&'static str> {
+        self.rows
+            .iter()
+            .find(|r| r.ok == Some(false))
+            .map(|r| r.name)
+    }
+
     fn failures(&self) -> Vec<String> {
         self.rows
             .iter()
@@ -494,8 +545,12 @@ impl MetricTable {
 }
 
 pub fn update_case(o: &Options, case: &Case) -> GeoOutcome {
+    update_case_in(o, case, "geometry")
+}
+
+pub fn update_case_in(o: &Options, case: &Case, out_subdir: &str) -> GeoOutcome {
     let mut outcome = GeoOutcome::new(&case.name);
-    let dir = o.out_dir.join("geometry").join("openscad");
+    let dir = o.out_dir.join(out_subdir).join("openscad");
     let Some(record) = record_case(&o.openscad, o, case, &dir, &mut outcome) else {
         if outcome.verdict == Verdict::Timeout {
             outcome.detail = "OpenSCAD timed out; expected file left unchanged".into();

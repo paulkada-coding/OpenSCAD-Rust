@@ -11,6 +11,7 @@ mod geometry;
 mod json;
 mod metrics;
 mod normalize;
+mod scadexamples;
 mod scadtest;
 
 use std::io::Read;
@@ -68,6 +69,11 @@ LIBRARY TESTS MODE:
                           <workspace>/target/scadtest/<library name>/cases, then run them
                           like the text corpus (expected files in .../expected: create
                           them once with --update-expected)
+    --scadexamples <LIBRARY>
+                          extract // Example and // Examples documentation blocks from
+                          <LIBRARY>/*.scad into <workspace>/target/scadexamples/<library>/cases,
+                          then compare 3D (and linear_extrude-wrapped 2D) STL geometry
+                          against expected files in .../expected (default timeout: 60s)
 
 Exit code: 0 if every case passes (geometry: EXACT or EQUIVALENT; or every update
 succeeds), 1 otherwise, 2 on usage errors.
@@ -91,6 +97,35 @@ struct Options {
     strict: bool,
     /// `--scadtest`: the library whose tests become the cases.
     scadtest: Option<PathBuf>,
+    /// `--scadexamples`: the library whose doc examples become geometry cases.
+    scadexamples: Option<PathBuf>,
+    /// Parent directory of `scadexamples`, prepended to `OPENSCADPATH`.
+    library_path: Option<PathBuf>,
+}
+
+impl Options {
+    pub fn clone_for_geo_only(&self) -> Self {
+        Self {
+            engine: self.engine.clone(),
+            openscad: self.openscad.clone(),
+            update: self.update,
+            filters: self.filters.clone(),
+            verbose: self.verbose,
+            jobs: self.jobs,
+            timeout: self.timeout,
+            cases_dir: self.cases_dir.clone(),
+            expected_dir: self.expected_dir.clone(),
+            out_dir: self.out_dir.clone(),
+            geometry: self.geometry,
+            params: self.params,
+            tolerances: self.tolerances,
+            ignore_log: self.ignore_log,
+            strict: self.strict,
+            scadtest: self.scadtest.clone(),
+            scadexamples: self.scadexamples.clone(),
+            library_path: self.library_path.clone(),
+        }
+    }
 }
 
 fn workspace_root() -> PathBuf {
@@ -125,6 +160,8 @@ fn default_options() -> Options {
         ignore_log: false,
         strict: false,
         scadtest: None,
+        scadexamples: None,
+        library_path: None,
     }
 }
 
@@ -146,6 +183,7 @@ fn parse_args() -> Result<Options, String> {
     let root = workspace_root();
     let mut o = default_options();
     let (mut cases_dir, mut expected_dir) = (None, None);
+    let mut timeout_explicit = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = |name: &str| {
@@ -181,11 +219,13 @@ fn parse_args() -> Result<Options, String> {
                     return Err("--timeout must be a positive number of seconds".into());
                 }
                 o.timeout = Duration::from_secs_f64(secs);
+                timeout_explicit = true;
             }
             "--cases" => cases_dir = Some(PathBuf::from(value("--cases")?)),
             "--expected" => expected_dir = Some(PathBuf::from(value("--expected")?)),
             "--out-dir" => o.out_dir = PathBuf::from(value("--out-dir")?),
             "--scadtest" => o.scadtest = Some(PathBuf::from(value("--scadtest")?)),
+            "--scadexamples" => o.scadexamples = Some(PathBuf::from(value("--scadexamples")?)),
             "-h" | "--help" => {
                 print!("{USAGE}");
                 std::process::exit(0);
@@ -193,13 +233,23 @@ fn parse_args() -> Result<Options, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    if [o.geometry, o.params, o.scadtest.is_some()]
-        .iter()
-        .filter(|&&on| on)
-        .count()
+    if [
+        o.geometry,
+        o.params,
+        o.scadtest.is_some(),
+        o.scadexamples.is_some(),
+    ]
+    .iter()
+    .filter(|&&on| on)
+    .count()
         > 1
     {
-        return Err("--geometry, --params and --scadtest cannot be used together".into());
+        return Err(
+            "--geometry, --params, --scadtest and --scadexamples cannot be used together".into(),
+        );
+    }
+    if o.scadexamples.is_some() && !timeout_explicit {
+        o.timeout = Duration::from_secs(60);
     }
     let corpus = if let Some(library) = &o.scadtest {
         let name = std::path::absolute(library)
@@ -207,6 +257,13 @@ fn parse_args() -> Result<Options, String> {
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "library".into());
         root.join("target").join("scadtest").join(name)
+    } else if let Some(library) = &o.scadexamples {
+        let abs = std::path::absolute(library).ok();
+        o.library_path = abs.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        let name = abs
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "library".into());
+        root.join("target").join("scadexamples").join(name)
     } else if o.geometry {
         root.join("tests").join("compat").join("geometry")
     } else if o.params {
@@ -288,6 +345,7 @@ fn run_binary(
     out_path: &Path,
     export_args: &[&str],
     timeout: Duration,
+    library_path: Option<&Path>,
 ) -> Result<RawRun, String> {
     if let Some(out_dir) = out_path.parent() {
         std::fs::create_dir_all(out_dir)
@@ -296,8 +354,8 @@ fn run_binary(
     let _ = std::fs::remove_file(out_path);
     let case_dir = case.path.parent().unwrap_or(Path::new("."));
     let file_name = case.path.file_name().unwrap_or_default();
-    let mut child = Command::new(exe)
-        .arg("-o")
+    let mut cmd = Command::new(exe);
+    cmd.arg("-o")
         .arg(out_path)
         .args(export_args)
         .args(&case.extra_args)
@@ -305,7 +363,17 @@ fn run_binary(
         .current_dir(case_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(lib_parent) = library_path {
+        let mut paths = vec![lib_parent.to_path_buf()];
+        if let Some(existing) = std::env::var_os("OPENSCADPATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("OPENSCADPATH", joined);
+        }
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
     let mut stdout = child.stdout.take().ok_or("no stdout pipe")?;
@@ -412,7 +480,14 @@ fn check_case(o: &Options, case: &Case) -> Outcome {
         .out_dir
         .join("engine")
         .join(format!("{}.{ext}", case.name));
-    let run = match run_binary(&o.engine, case, &out_path, &[], o.timeout) {
+    let run = match run_binary(
+        &o.engine,
+        case,
+        &out_path,
+        &[],
+        o.timeout,
+        o.library_path.as_deref(),
+    ) {
         Ok(r) => r,
         Err(e) => {
             outcome.status = Status::Error;
@@ -484,7 +559,14 @@ fn update_case(o: &Options, case: &Case) -> Outcome {
         .out_dir
         .join("openscad")
         .join(format!("{}.{ext}", case.name));
-    let run = match run_binary(&o.openscad, case, &out_path, &[], o.timeout) {
+    let run = match run_binary(
+        &o.openscad,
+        case,
+        &out_path,
+        &[],
+        o.timeout,
+        o.library_path.as_deref(),
+    ) {
         Ok(r) => r,
         Err(e) => {
             outcome.status = Status::Error;
@@ -550,30 +632,32 @@ fn write_if_changed(path: &Path, content: &str) -> Result<Option<&'static str>, 
     Ok(Some(if old.is_some() { "updated" } else { "new" }))
 }
 
-/// Runs `job` on every case with `o.jobs` worker threads; results come
-/// back in case order.
-fn run_parallel<T: Send + 'static>(
-    o: &Arc<Options>,
-    cases: Vec<Case>,
-    job: fn(&Options, &Case) -> T,
-) -> Vec<T> {
-    let cases = Arc::new(cases);
+/// Runs `job` on every item with `jobs` worker threads; results come
+/// back in item order.
+fn run_parallel_items<I, T, F>(jobs: usize, items: Vec<I>, job: F) -> Vec<T>
+where
+    I: Send + Sync + 'static,
+    T: Send + 'static,
+    F: Fn(&I) -> T + Send + Sync + 'static,
+{
+    let items = Arc::new(items);
+    let job = Arc::new(job);
     let next = Arc::new(AtomicUsize::new(0));
     let results: Arc<Mutex<Vec<(usize, T)>>> = Arc::new(Mutex::new(Vec::new()));
-    let workers = o.jobs.min(cases.len()).max(1);
+    let workers = jobs.min(items.len()).max(1);
     let handles: Vec<_> = (0..workers)
         .map(|_| {
-            let (o, cases, next, results) = (
-                Arc::clone(o),
-                Arc::clone(&cases),
+            let (items, job, next, results) = (
+                Arc::clone(&items),
+                Arc::clone(&job),
                 Arc::clone(&next),
                 Arc::clone(&results),
             );
             std::thread::spawn(move || {
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(case) = cases.get(i) else { break };
-                    let outcome = job(&o, case);
+                    let Some(item) = items.get(i) else { break };
+                    let outcome = job(item);
                     if let Ok(mut r) = results.lock() {
                         r.push((i, outcome));
                     }
@@ -593,6 +677,15 @@ fn run_parallel<T: Send + 'static>(
     };
     results.sort_by_key(|(i, _)| *i);
     results.into_iter().map(|(_, r)| r).collect()
+}
+
+fn run_parallel<T: Send + 'static>(
+    o: &Arc<Options>,
+    cases: Vec<Case>,
+    job: fn(&Options, &Case) -> T,
+) -> Vec<T> {
+    let o = Arc::clone(o);
+    run_parallel_items(o.jobs, cases, move |case| job(&o, case))
 }
 
 fn text_job(o: &Options, case: &Case) -> Outcome {
@@ -674,6 +767,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(library) = o.scadexamples.clone() {
+        return run_scadexamples(o, &library);
+    }
     if let Some(library) = &o.scadtest {
         match scadtest::extract(library, &o.cases_dir) {
             Ok(n) => println!(
@@ -766,6 +862,100 @@ fn main() -> ExitCode {
         print_report(&o, &results)
     };
     if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn run_scadexamples(o: Options, library: &Path) -> ExitCode {
+    let extracted = match scadexamples::extract(library, &o.cases_dir) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let filtered_all: Vec<scadexamples::ExampleMeta> = extracted
+        .entries
+        .into_iter()
+        .filter(|e| o.filters.is_empty() || o.filters.iter().any(|f| e.name.contains(f.as_str())))
+        .collect();
+    let runnable: Vec<scadexamples::ExampleMeta> = filtered_all
+        .iter()
+        .filter(|e| e.skip.is_none())
+        .cloned()
+        .collect();
+    println!(
+        "{} examples ({} blocks) of {} in {} ({} runnable, {} skipped at extract)",
+        filtered_all.len(),
+        extracted.total_blocks,
+        library.display(),
+        o.cases_dir.display(),
+        runnable.len(),
+        filtered_all.len() - runnable.len()
+    );
+    if runnable.is_empty() {
+        eprintln!("no runnable examples (filter: {:?})", o.filters);
+        return ExitCode::from(1);
+    }
+    if o.update {
+        if !o.openscad.is_file() {
+            eprintln!(
+                "error: OpenSCAD not found at {} (use --openscad <path>)",
+                o.openscad.display()
+            );
+            return ExitCode::from(2);
+        }
+        if let Err(e) = std::fs::create_dir_all(&o.expected_dir) {
+            eprintln!("error: cannot create {}: {e}", o.expected_dir.display());
+            return ExitCode::from(2);
+        }
+        println!(
+            "Regenerating expected geometry for {} examples with {}",
+            runnable.len(),
+            o.openscad.display()
+        );
+        let wall_start = Instant::now();
+        let o = Arc::new(o);
+        let o_job = Arc::clone(&o);
+        let results = run_parallel_items(o.jobs, runnable, move |meta| {
+            scadexamples::update_case(&o_job, meta)
+        });
+        let wall = wall_start.elapsed();
+        let cpu_total: Duration = results.iter().map(|r| r.elapsed).sum();
+        let ok = geometry::print_report(&o, &results);
+        println!(
+            "OpenSCAD timing: {:.2}s wall clock, {:.2}s cumulative CPU",
+            wall.as_secs_f64(),
+            cpu_total.as_secs_f64()
+        );
+        return if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
+    }
+    if !o.engine.is_file() {
+        println!(
+            "Engine binary not found: {}\nBuild it (cargo build -p scadr) or pass --engine <path>.",
+            o.engine.display()
+        );
+        return ExitCode::from(1);
+    }
+    println!(
+        "Running {} examples with {}",
+        runnable.len(),
+        o.engine.display()
+    );
+    let wall_start = Instant::now();
+    let o = Arc::new(o);
+    let o_job = Arc::clone(&o);
+    let results = run_parallel_items(o.jobs, runnable, move |meta| {
+        scadexamples::check_case(&o_job, meta)
+    });
+    let wall = wall_start.elapsed();
+    if scadexamples::print_report(&o, &filtered_all, &results, wall) {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
