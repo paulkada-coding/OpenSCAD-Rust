@@ -205,7 +205,7 @@ previous line. They must work perfectly.
   come from the outermost `color()` (`mesher::RenderOutput::triangle_colors`). Rules and the
   deliberate differences from OpenSCAD: `docs/openscad-behavior.md` §16.6b.
 - Possible follow-ups: OBJ export; one 3MF object per top-level part (slicers could then move
-  them separately); showing `color()` colors in the viewport (today the model is always yellow);
+  them separately); `color()` colors in the web viewer API;
   colors of imported 3MF files.
 
 ### 3.4 Known geometry gaps

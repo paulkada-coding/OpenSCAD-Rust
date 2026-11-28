@@ -84,8 +84,9 @@ Rendering notes:
   headless PNGs, which will also be the AI's "eyes".
 - Redraw only when something changes (camera, size, style, mesh), unless the constant frame
   rate setting is on.
-- Flat shading (per-face normal), back faces in green (like OpenSCAD) to reveal defects, sharp
-  edges > 25° drawn as lines.
+- Flat shading (per-face normal), `color()` colors per triangle (vertex color; translucent ones in
+  a blended pass after the opaque model, like OpenSCAD), back faces in green (like OpenSCAD) to
+  reveal defects, sharp edges > 25° drawn as lines.
 - glam 0.34: projections live in `glam::camera::rh::{view, proj::directx}` (no longer on `Mat4`).
 - egui 0.37: `App::ui(&mut self, ui, frame)`, panels with `egui::Panel::{top,left,…}`.
 
@@ -275,6 +276,13 @@ Principles:
     builds; HTTPS and plain-file-name checks on downloads. Installer tested locally (install, silent
     update, blocked update, uninstall). Merged into `main`; version bumped to **0.2.0** and tagged
     `v0.2.0`, the first GitHub release (cut with `docs/release.md`).
+- 2026-11-28: **`color()` colors in the viewport on branch `viewport-colors`.** `render`:
+  `LayerMesh::colors` (sRGB + opacity per triangle) become vertex colors; channels clamped like
+  OpenSCAD's display, invalid colors show the default yellow, translucent triangles drawn in a
+  blended pass after the opaque model (their inside darker, opaque back faces still green). App:
+  colors from `RenderOutput::triangle_colors` (`app::viewport_colors`); `--render-png` now also
+  takes `.scad` and `.3mf` files (same layers and colors as the window). New GPU test
+  `crates/render/tests/colors.rs`. Compared with OpenSCAD's own PNG of the same model.
 
 ## Notes for the next milestones
 
@@ -305,7 +313,7 @@ Principles:
 ```powershell
 cargo run -p app                                   # start the app
 cargo run -p app -- examples\supporto.stl          # open a file
-cargo run -p app -- --render-png in.stl out\x.png 1280x800   # snapshot without a window
+cargo run -p app -- --render-png in.scad out\x.png 1280x800  # snapshot without a window (.scad/.stl/.3mf)
 cargo test --workspace
 cargo build -p scadr; cargo run -p compat-runner                 # text suite vs OpenSCAD
 cargo run -p compat-runner -- --params                           # Customizer .param suite vs OpenSCAD

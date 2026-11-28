@@ -64,6 +64,7 @@ impl WebApp {
         let layers = [LayerMesh {
             kind: LayerKind::Model,
             mesh,
+            colors: None,
         }];
         self.viewport
             .set_layers(&self.render_state.device, &layers, true);

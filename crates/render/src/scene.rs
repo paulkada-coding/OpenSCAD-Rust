@@ -82,7 +82,15 @@ impl LayerKind {
 pub struct LayerMesh<'a> {
     pub kind: LayerKind,
     pub mesh: &'a Mesh,
+    /// [`LayerKind::Model`] only: one sRGB color and opacity per triangle
+    /// (from `color()`), or `None` for the style's model color. A negative
+    /// opacity also means "the style's color". Triangles with an opacity
+    /// below 1 are drawn translucent, after the opaque ones.
+    pub colors: Option<&'a [[f32; 4]]>,
 }
+
+/// Vertex color meaning "use the layer's color".
+const NO_COLOR: [f32; 4] = [0.0, 0.0, 0.0, -1.0];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -94,6 +102,8 @@ struct LayerUniforms {
 struct Layer {
     kind: LayerKind,
     triangles: VertexBuffer,
+    /// Model triangles with a translucent `color()`, drawn with blending.
+    translucent_triangles: Option<VertexBuffer>,
     edges: Option<VertexBuffer>,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -118,6 +128,8 @@ struct Uniforms {
 struct MeshVertex {
     position: [f32; 3],
     normal: [f32; 3],
+    /// Linear color and opacity, or [`NO_COLOR`].
+    color: [f32; 4],
 }
 
 #[repr(C)]
@@ -286,7 +298,7 @@ impl Scene {
         let mesh_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<MeshVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
         })];
         let mesh_pipeline = pipeline(
             "mesh",
@@ -385,6 +397,7 @@ impl Scene {
             &[LayerMesh {
                 kind: LayerKind::Model,
                 mesh,
+                colors: None,
             }],
         );
     }
@@ -421,6 +434,7 @@ impl Scene {
                 &LayerMesh {
                     kind: LayerKind::Selection,
                     mesh,
+                    colors: None,
                 },
             )
         });
@@ -437,14 +451,25 @@ impl Scene {
 
     fn upload_layer(&self, device: &wgpu::Device, layer: &LayerMesh<'_>) -> Layer {
         let mesh = layer.mesh;
+        let colors = layer
+            .colors
+            .filter(|c| layer.kind == LayerKind::Model && c.len() == mesh.triangle_count());
         // Flat shading: every triangle gets its own vertices and face normal.
         let mut vertices = Vec::with_capacity(mesh.triangle_count() * 3);
+        let mut translucent = Vec::new();
         for (i, tri) in mesh.triangles().enumerate() {
             let normal = mesh.face_normal(i).as_vec3().to_array();
+            let color = colors.map_or(NO_COLOR, |c| vertex_color(c[i]));
+            let target = if color[3] >= 0.0 && color[3] < 1.0 {
+                &mut translucent
+            } else {
+                &mut vertices
+            };
             for p in tri {
-                vertices.push(MeshVertex {
+                target.push(MeshVertex {
                     position: p.as_vec3().to_array(),
                     normal,
+                    color,
                 });
             }
         }
@@ -482,6 +507,8 @@ impl Scene {
         Layer {
             kind: layer.kind,
             triangles: create_vertex_buffer(device, "mesh", &vertices),
+            translucent_triangles: (!translucent.is_empty())
+                .then(|| create_vertex_buffer(device, "translucent mesh", &translucent)),
             edges,
             uniform_buffer,
             bind_group,
@@ -580,7 +607,7 @@ impl Scene {
                 self.layers.iter().partition(|l| l.kind == LayerKind::Model);
 
             pass.set_pipeline(&self.mesh_pipeline);
-            for layer in &opaque {
+            for layer in opaque.iter().filter(|l| l.triangles.count > 0) {
                 pass.set_bind_group(1, &layer.bind_group, &[]);
                 pass.set_vertex_buffer(0, layer.triangles.buffer.slice(..));
                 pass.draw(0..layer.triangles.count, 0..1);
@@ -613,8 +640,16 @@ impl Scene {
                 }
             }
 
-            // Last, so the grid and the model show through them.
+            // Last, so the grid and the model show through them: first the
+            // model's translucent colors, then the `#` and `%` layers.
             pass.set_pipeline(&self.translucent_pipeline);
+            for layer in &opaque {
+                if let Some(triangles) = &layer.translucent_triangles {
+                    pass.set_bind_group(1, &layer.bind_group, &[]);
+                    pass.set_vertex_buffer(0, triangles.buffer.slice(..));
+                    pass.draw(0..triangles.count, 0..1);
+                }
+            }
             for layer in &translucent {
                 pass.set_bind_group(1, &layer.bind_group, &[]);
                 pass.set_vertex_buffer(0, layer.triangles.buffer.slice(..));
@@ -697,6 +732,19 @@ fn linear(srgb: [f32; 3]) -> [f32; 4] {
         }
     };
     [channel(srgb[0]), channel(srgb[1]), channel(srgb[2]), 1.0]
+}
+
+/// A triangle's sRGB color and opacity as a vertex color: channels clamped to
+/// 0..=1 like OpenSCAD's display (`[2, 0, 0]` shows red), a negative or
+/// non-finite opacity means "the layer's color".
+fn vertex_color(rgba: [f32; 4]) -> [f32; 4] {
+    if rgba.iter().any(|c| !c.is_finite()) || rgba[3] < 0.0 {
+        return NO_COLOR;
+    }
+    let clamp = |c: f32| c.clamp(0.0, 1.0);
+    let mut color = linear([clamp(rgba[0]), clamp(rgba[1]), clamp(rgba[2])]);
+    color[3] = clamp(rgba[3]);
+    color
 }
 
 fn create_vertex_buffer<T: Pod>(device: &wgpu::Device, label: &str, data: &[T]) -> VertexBuffer {

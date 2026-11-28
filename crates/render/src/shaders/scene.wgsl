@@ -52,12 +52,16 @@ fn fs_background(in: BgOut) -> @location(0) vec4<f32> {
 struct MeshIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    // Linear color and opacity from `color()`; a negative opacity means
+    // "use the layer's color".
+    @location(2) color: vec4<f32>,
 };
 
 struct MeshOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
 };
 
 @vertex
@@ -66,18 +70,28 @@ fn vs_mesh(v: MeshIn) -> MeshOut {
     out.clip = u.view_proj * vec4<f32>(v.position, 1.0);
     out.world = v.position;
     out.normal = v.normal;
+    out.color = v.color;
     return out;
 }
 
 @fragment
 fn fs_mesh(in: MeshOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var n = normalize(in.normal);
+    let colored = in.color.a >= 0.0;
     var color = layer.front;
+    if (colored) {
+        color = in.color;
+    }
     // Back faces are visible only through holes or inverted triangles:
-    // tint them so such defects stand out, as OpenSCAD does.
+    // tint them so such defects stand out, as OpenSCAD does. The inside of
+    // a translucent colored shape is its own color, darker.
     if (!front) {
         n = -n;
-        color = layer.back;
+        if (colored && in.color.a < 1.0) {
+            color = vec4<f32>(in.color.rgb * 0.7, in.color.a);
+        } else {
+            color = layer.back;
+        }
     }
     let base = color.rgb;
 

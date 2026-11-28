@@ -377,6 +377,7 @@ impl ViewerApp {
                 self.show_geometry(&[LayerMesh {
                     kind: LayerKind::Model,
                     mesh: &mesh,
+                    colors: None,
                 }]);
                 if let Some(doc) = &mut self.document {
                     doc.dependencies = vec![(path.clone(), modified_time(&path))];
@@ -462,7 +463,8 @@ impl ViewerApp {
         let frame = !doc.framed;
         doc.framed = true;
 
-        let layers = layers_of(&output);
+        let colors = viewport_colors(&doc.colors);
+        let layers = layers_of(&output, &colors);
         self.show_geometry(&layers);
         self.update_highlight(false);
         if frame {
@@ -1295,8 +1297,20 @@ impl ViewerApp {
     }
 }
 
-/// Meshes to display for a render: the model, then `#` and `%` subtrees.
-fn layers_of(output: &RenderOutput) -> Vec<LayerMesh<'_>> {
+/// `color()` per triangle (from [`RenderOutput::triangle_colors`]) for the
+/// viewport: uncolored triangles, and invalid colors (-1, from an unparsable
+/// name), get a negative opacity, i.e. the default color; the renderer clamps
+/// the rest. Empty when nothing is colored.
+pub fn viewport_colors(colors: &[Option<[f64; 4]>]) -> Vec<[f32; 4]> {
+    colors
+        .iter()
+        .map(|c| c.map_or([0.0, 0.0, 0.0, -1.0], |c| c.map(|x| x as f32)))
+        .collect()
+}
+
+/// Meshes to display for a render: the model (with its per-triangle
+/// `colors`, empty when uncolored), then `#` and `%` subtrees.
+pub fn layers_of<'a>(output: &'a RenderOutput, colors: &'a [[f32; 4]]) -> Vec<LayerMesh<'a>> {
     fn mesh_of(shape: &Shape) -> Option<&Mesh> {
         match shape {
             Shape::Solid(mesh) => Some(mesh),
@@ -1309,18 +1323,18 @@ fn layers_of(output: &RenderOutput) -> Vec<LayerMesh<'_>> {
         layers.push(LayerMesh {
             kind: LayerKind::Model,
             mesh,
+            colors: (!colors.is_empty()).then_some(colors),
         });
     }
     for (shapes, kind) in [
         (&output.highlighted, LayerKind::Highlight),
         (&output.background, LayerKind::Background),
     ] {
-        layers.extend(
-            shapes
-                .iter()
-                .filter_map(mesh_of)
-                .map(|mesh| LayerMesh { kind, mesh }),
-        );
+        layers.extend(shapes.iter().filter_map(mesh_of).map(|mesh| LayerMesh {
+            kind,
+            mesh,
+            colors: None,
+        }));
     }
     layers
 }

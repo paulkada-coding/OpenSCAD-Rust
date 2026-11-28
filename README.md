@@ -58,6 +58,7 @@ almost all builtin functions, `echo`/`assert`, `text()` with bundled fonts,
   the selected code's geometry is highlighted in blue (every instance of it). Choose another link
   of the chain to select a whole module call; Esc or a click beside the model clears it.
 - Console with OpenSCAD's messages (`ECHO`, `WARNING`, `ERROR`) and their location in the code.
+- The model in the colors of `color()` (translucent when the color has an alpha), like OpenSCAD.
 - Preset views, perspective/orthographic, grid, axes, edges; `#` shown in transparent red and
   `%` in transparent grey.
 - 3MF export for slicers (millimeters, with the colors given by `color()`), binary or ASCII STL

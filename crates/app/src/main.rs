@@ -18,7 +18,7 @@ use render::{HeadlessGpu, OrbitCamera, Scene};
 
 pub const APP_NAME: &str = "OpenSCAD-Rust";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-const USAGE: &str = "usage: app [file.scad|file.stl|file.3mf] | app --render-png <input.stl> <output.png> [WIDTHxHEIGHT]";
+const USAGE: &str = "usage: app [file.scad|file.stl|file.3mf] | app --render-png <input.scad|.stl|.3mf> <output.png> [WIDTHxHEIGHT]";
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(
@@ -81,14 +81,30 @@ fn run_gui(initial: Option<PathBuf>) -> anyhow::Result<()> {
     .map_err(|err| anyhow!("{err}"))
 }
 
-/// Renders an STL to a PNG without opening a window.
+/// Renders a `.scad`, STL or 3MF file to a PNG without opening a window,
+/// as the viewport shows it (`color()` colors, `#` and `%` layers).
 fn render_png(
     input: &PathBuf,
     output: &PathBuf,
     (width, height): (u32, u32),
 ) -> anyhow::Result<()> {
-    let mesh =
-        mesh_io::read_stl_file(input).with_context(|| format!("reading {}", input.display()))?;
+    let is_scad = input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("scad"));
+    let (mesh, rendered) = if is_scad {
+        (None, Some(render_scad(input)?))
+    } else if input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("3mf"))
+    {
+        let mesh = mesh_io::read_3mf_file(input)
+            .with_context(|| format!("reading {}", input.display()))?;
+        (Some(mesh), None)
+    } else {
+        let mesh = mesh_io::read_stl_file(input)
+            .with_context(|| format!("reading {}", input.display()))?;
+        (Some(mesh), None)
+    };
     let gpu = HeadlessGpu::new()?;
     log::info!(
         "GPU: {} · {:?}",
@@ -97,7 +113,13 @@ fn render_png(
     );
 
     let mut scene = Scene::new(&gpu.device);
-    scene.set_mesh(&gpu.device, &mesh);
+    if let Some(mesh) = &mesh {
+        scene.set_mesh(&gpu.device, mesh);
+    }
+    if let Some(rendered) = &rendered {
+        let colors = app::viewport_colors(&rendered.triangle_colors());
+        scene.set_layers(&gpu.device, &app::layers_of(rendered, &colors));
+    }
     let mut camera = OrbitCamera::default();
     if let Some((min, max)) = scene.bounds() {
         camera.fit(min, max);
@@ -107,6 +129,33 @@ fn render_png(
         .with_context(|| format!("writing {}", output.display()))?;
     log::info!("Saved {}", output.display());
     Ok(())
+}
+
+/// Evaluates and meshes a `.scad` file, printing its messages on stderr.
+fn render_scad(input: &PathBuf) -> anyhow::Result<mesher::RenderOutput> {
+    let text =
+        std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?;
+    let mut evaluator =
+        scad_eval::Evaluator::new(scad_eval::EvalOptions::with_standard_libraries());
+    let (nodes, error) = evaluator.run(input, &text);
+    for message in evaluator.messages() {
+        eprintln!("{}: {}", message.level.label(), message.text);
+    }
+    if let Some(err) = error {
+        evaluator.report_error(&err);
+        for message in evaluator.take_messages() {
+            eprintln!("{}: {}", message.level.label(), message.text);
+        }
+        if err.is_parse_error() {
+            bail!("{}: syntax error", input.display());
+        }
+    }
+    let files: Vec<PathBuf> = evaluator.files().iter().map(|f| f.path.clone()).collect();
+    let output = mesher::render_with_files(&nodes, &mesher::RenderOptions::default(), &files)?;
+    for diagnostic in &output.diagnostics {
+        eprintln!("{}", diagnostic.text);
+    }
+    Ok(output)
 }
 
 fn parse_size(text: &str) -> anyhow::Result<(u32, u32)> {
