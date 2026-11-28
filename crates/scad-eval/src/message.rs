@@ -33,6 +33,9 @@ pub struct Message {
     /// File id (index into the evaluator's files) and 1-based line.
     pub file: Option<u32>,
     pub line: Option<u32>,
+    /// The code the message is about, in `file` (for editors to underline);
+    /// `None` when only the line is known.
+    pub span: Option<Span>,
 }
 
 /// An error that stops evaluation (assert failure, recursion, parse error…).

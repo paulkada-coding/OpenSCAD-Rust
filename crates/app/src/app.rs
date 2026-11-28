@@ -416,6 +416,9 @@ impl ViewerApp {
         doc.pending = None;
         doc.dependencies = result.dependencies;
         doc.evaluated_revision = result.revision;
+        if let Some(editor) = &mut doc.editor {
+            editor.set_marks(result.revision, &result.marks);
+        }
 
         let Some(output) = result.output else {
             // Keep showing the last good geometry while the file is fixed.

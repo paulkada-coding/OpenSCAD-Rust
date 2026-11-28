@@ -195,8 +195,12 @@ previous line. They must work perfectly.
   in blue on the model and in the editor; inside the current selection nothing changes, on code
   that made nothing (comments, module headers) the selection is cleared; ignored while the
   edited text is not evaluated yet.
-- Possible follow-ups: find/replace, editing included files, auto-indent and bracket matching, underlining
-  evaluation errors (today only parse errors).
+- Evaluation messages underlined (done on 2026-11-28): warnings and errors of the interpreter
+  (`scad_eval::Message::span`) and of the mesher about the open file are underlined (orange /
+  red), listed above the code and color the line numbers; they disappear while the text changes
+  and come back with the next evaluation.
+- Possible follow-ups: find/replace, editing included files, auto-indent and bracket matching,
+  marks for messages raised inside included files (today only the open file).
 
 ### 3.3 3MF export (done on 2026-11-28, branch `m5-3mf-export`)
 - `mesh_io::write_3mf` / `read_3mf` (`crates/mesh-io/src/threemf.rs`) on a small ZIP module

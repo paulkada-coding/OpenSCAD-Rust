@@ -283,6 +283,12 @@ Principles:
   colors from `RenderOutput::triangle_colors` (`app::viewport_colors`); `--render-png` now also
   takes `.scad` and `.3mf` files (same layers and colors as the window). New GPU test
   `crates/render/tests/colors.rs`. Compared with OpenSCAD's own PNG of the same model.
+- 2026-11-28: **evaluation messages underlined in the editor (same branch, next-steps §3.2).**
+  `scad_eval::Message` gained `span` (the code a message is about); the worker turns messages of
+  the interpreter and mesher about the open file into `editor::CodeMark`s, which the editor
+  underlines (warnings orange, errors red), lists above the code and shows in the line numbers,
+  only while the text is the evaluated one. Parse errors stay the editor's own. Unit tests in
+  `worker.rs` and `editor.rs`; text suite still 236/236. Not yet looked at in the window.
 
 ## Notes for the next milestones
 

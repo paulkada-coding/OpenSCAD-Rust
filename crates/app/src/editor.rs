@@ -1,7 +1,8 @@
 //! Code editor for the open `.scad` file: syntax highlighting from our own
-//! lexer, line numbers, underlined parse errors, the code picked on the model
-//! shown in blue, and saving that keeps the file's encoding details (byte
-//! order mark, CRLF line endings).
+//! lexer, line numbers, underlined parse errors and evaluation messages
+//! (warnings in orange, errors in red), the code picked on the model shown
+//! in blue, and saving that keeps the file's encoding details (byte order
+//! mark, CRLF line endings).
 //!
 //! The buffer, not the file on disk, is what gets evaluated, so the model
 //! can follow the code while it is typed.
@@ -24,7 +25,7 @@ use crate::worker::modified_time;
 /// How long typing must pause before the buffer is evaluated.
 pub const TYPING_DELAY: Duration = Duration::from_millis(300);
 
-/// Longest list of parse errors shown above the code.
+/// Longest list of problems (parse errors, evaluation messages) shown above the code.
 const MAX_LISTED_ERRORS: usize = 3;
 
 /// Background of the code picked on the model: the viewport's selection blue.
@@ -162,14 +163,44 @@ fn decode(bytes: Vec<u8>) -> Decoded {
     }
 }
 
-/// A parse error, located in the buffer.
+/// A message of the last evaluation about the code of the open file
+/// (warnings and errors of the interpreter and of the mesher).
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeMark {
+    /// Byte range in the evaluated text.
+    pub range: Range<usize>,
+    /// An error (red); otherwise a warning (orange).
+    pub error: bool,
+    /// As shown in the console, e.g. `WARNING: Ignoring unknown variable "x"`.
+    pub message: String,
+}
+
+/// A problem located in the buffer: a parse error, or a [`CodeMark`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Diagnostic {
     /// Never empty, so it can be underlined.
     range: Range<usize>,
     /// 1-based.
     line: usize,
     message: String,
+    /// An error; otherwise a warning.
+    error: bool,
+}
+
+impl Diagnostic {
+    /// `None` when the range does not fit the text.
+    fn new(text: &str, start: usize, end: usize, message: String, error: bool) -> Option<Self> {
+        if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return None;
+        }
+        let range = visible_range(text, start, end)?;
+        Some(Self {
+            line: line_of(text, range.start),
+            range,
+            message,
+            error,
+        })
+    }
 }
 
 fn diagnostics_of(text: &str) -> Vec<Diagnostic> {
@@ -179,12 +210,7 @@ fn diagnostics_of(text: &str) -> Vec<Diagnostic> {
         .filter_map(|err| {
             let start = usize::from(err.range.start()).min(text.len());
             let end = usize::from(err.range.end()).min(text.len());
-            let range = visible_range(text, start, end)?;
-            Some(Diagnostic {
-                line: line_of(text, range.start),
-                range,
-                message: err.message.clone(),
-            })
+            Diagnostic::new(text, start, end, err.message.clone(), true)
         })
         .collect()
 }
@@ -302,6 +328,7 @@ fn role_of(kind: SyntaxKind, text: &str, after_definition_keyword: bool) -> Role
 struct JobKey<'a> {
     text: &'a str,
     picked: &'a Option<Range<usize>>,
+    marks: &'a [Diagnostic],
     dark: bool,
     plain: Color32,
     font: &'a FontId,
@@ -311,17 +338,36 @@ struct JobKey<'a> {
 struct Highlighter {
     key: u64,
     job: Option<LayoutJob>,
+    /// Parse errors of the text, then the evaluation marks, by position.
     diagnostics: Vec<Diagnostic>,
 }
 
+/// Underline color of warnings (orange, like the console's warnings).
+fn warning_color(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0xE5, 0x9C, 0x3A)
+    } else {
+        Color32::from_rgb(0xBF, 0x6B, 0x00)
+    }
+}
+
 impl Highlighter {
-    fn update(&mut self, text: &str, picked: &Option<Range<usize>>, ui: &egui::Ui, font: &FontId) {
+    /// `marks`: messages of the last evaluation, valid for `text`.
+    fn update(
+        &mut self,
+        text: &str,
+        picked: &Option<Range<usize>>,
+        marks: &[Diagnostic],
+        ui: &egui::Ui,
+        font: &FontId,
+    ) {
         let dark = ui.visuals().dark_mode;
         let plain = ui.visuals().text_color();
         let mut hasher = DefaultHasher::new();
         JobKey {
             text,
             picked,
+            marks,
             dark,
             plain,
             font,
@@ -333,16 +379,29 @@ impl Highlighter {
         }
         self.key = key;
         self.diagnostics = diagnostics_of(text);
-        let underline = Stroke::new(1.5, color(Role::Invalid, dark, plain));
+        self.diagnostics.extend(marks.iter().cloned());
+        // Errors first on the same spot, then by position.
+        self.diagnostics
+            .sort_by_key(|d| (d.range.start, !d.error, d.range.end));
+        self.diagnostics.dedup();
+        let underlines = Underlines {
+            error: Stroke::new(1.5, color(Role::Invalid, dark, plain)),
+            warning: Stroke::new(1.5, warning_color(dark)),
+        };
         self.job = Some(build_job(
             text,
             &self.diagnostics,
             picked.clone(),
             font,
             |role| color(role, dark, plain),
-            underline,
+            underlines,
         ));
     }
+}
+
+struct Underlines {
+    error: Stroke,
+    warning: Stroke,
 }
 
 fn build_job(
@@ -351,15 +410,19 @@ fn build_job(
     picked: Option<Range<usize>>,
     font: &FontId,
     color_of: impl Fn(Role) -> Color32,
-    underline: Stroke,
+    underlines: Underlines,
 ) -> LayoutJob {
     // Offsets may be stale by a frame while typing: keep them inside the
     // text and on character boundaries.
     let clamp = |r: &Range<usize>| floor_boundary(text, r.start)..floor_boundary(text, r.end);
-    let errors: Vec<Range<usize>> = diagnostics.iter().map(|d| clamp(&d.range)).collect();
-    let picked = picked.as_ref().map(clamp);
-    let mut cuts: Vec<usize> = errors
+    let marked: Vec<(Range<usize>, bool)> = diagnostics
         .iter()
+        .map(|d| (clamp(&d.range), d.error))
+        .collect();
+    let picked = picked.as_ref().map(clamp);
+    let mut cuts: Vec<usize> = marked
+        .iter()
+        .map(|(r, _)| r)
         .chain(picked.iter())
         .flat_map(|r| [r.start, r.end])
         .collect();
@@ -384,10 +447,16 @@ fn build_job(
             } else {
                 Color32::TRANSPARENT
             },
-            underline: if errors.iter().any(inside) {
-                underline
-            } else {
-                Stroke::NONE
+            // An error wins over a warning on the same code.
+            underline: match marked
+                .iter()
+                .filter(|(r, _)| inside(r))
+                .map(|(_, e)| *e)
+                .max()
+            {
+                Some(true) => underlines.error,
+                Some(false) => underlines.warning,
+                None => Stroke::NONE,
             },
             ..TextFormat::default()
         };
@@ -458,6 +527,10 @@ pub struct Editor {
     last_cursor: Option<usize>,
     /// Byte offset the user moved the cursor to, not yet taken by the app.
     cursor_moved: Option<usize>,
+    /// Messages of the last evaluation, located in the text of revision
+    /// `marks_revision`; hidden as soon as the text changes.
+    marks: Vec<Diagnostic>,
+    marks_revision: u64,
     highlighter: Highlighter,
 }
 
@@ -479,8 +552,40 @@ impl Editor {
             conflict: false,
             last_cursor: None,
             cursor_moved: None,
+            marks: Vec::new(),
+            marks_revision: 0,
             highlighter: Highlighter::default(),
         })
+    }
+
+    /// Shows the messages of an evaluation of revision `revision` of the
+    /// text (ignored when the text changed since).
+    pub fn set_marks(&mut self, revision: u64, marks: &[CodeMark]) {
+        if revision != self.revision {
+            return;
+        }
+        self.marks_revision = revision;
+        self.marks = marks
+            .iter()
+            .filter_map(|m| {
+                Diagnostic::new(
+                    &self.text,
+                    m.range.start,
+                    m.range.end,
+                    m.message.clone(),
+                    m.error,
+                )
+            })
+            .collect();
+    }
+
+    /// The evaluation marks that still match the text.
+    fn current_marks(&self) -> &[Diagnostic] {
+        if self.marks_revision == self.revision {
+            &self.marks
+        } else {
+            &[]
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -643,7 +748,11 @@ impl Editor {
         }
 
         let font = egui::TextStyle::Monospace.resolve(ui.style());
-        self.highlighter.update(&self.text, &self.picked, ui, &font);
+        // Cloned: the text may change while the editor below is drawn, and
+        // then the marks no longer apply (they are dropped next frame).
+        let marks = self.current_marks().to_vec();
+        self.highlighter
+            .update(&self.text, &self.picked, &marks, ui, &font);
         self.errors_ui(ui);
         ui.separator();
 
@@ -651,12 +760,16 @@ impl Editor {
         let digits = line_count.to_string().len().max(2);
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let gutter = (digit_width * digits as f32 + 14.0).round().min(120.0);
-        let error_lines: Vec<usize> = self
+        // Line numbers in the color of their worst message.
+        let mut marked_lines: Vec<(usize, bool)> = self
             .highlighter
             .diagnostics
             .iter()
-            .map(|d| d.line)
+            .map(|d| (d.line, d.error))
             .collect();
+        marked_lines.sort_by_key(|&(line, error)| (line, !error));
+        marked_lines.dedup_by_key(|&mut (line, _)| line);
+        let warning = warning_color(ui.visuals().dark_mode);
 
         let id = ui.make_persistent_id("code_editor");
         let editable = self.read_only.is_none();
@@ -672,7 +785,7 @@ impl Editor {
                     ..
                 } = self;
                 let mut layouter = |ui: &egui::Ui, buffer: &dyn TextBuffer, _wrap: f32| {
-                    highlighter.update(buffer.as_str(), picked, ui, &font);
+                    highlighter.update(buffer.as_str(), picked, &marks, ui, &font);
                     let job = highlighter.job.clone().unwrap_or_default();
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
@@ -748,10 +861,10 @@ impl Editor {
                             Align2::RIGHT_TOP,
                             line.to_string(),
                             font.clone(),
-                            if error_lines.contains(&line) {
-                                error
-                            } else {
-                                weak
+                            match marked_lines.iter().find(|(l, _)| *l == line) {
+                                Some((_, true)) => error,
+                                Some((_, false)) => warning,
+                                None => weak,
                             },
                         );
                     }
@@ -764,25 +877,26 @@ impl Editor {
         event
     }
 
-    /// Parse errors, clickable to jump to them.
+    /// Parse errors and evaluation messages, clickable to jump to them.
     fn errors_ui(&mut self, ui: &mut egui::Ui) {
         let diagnostics = &self.highlighter.diagnostics;
         if diagnostics.is_empty() {
             return;
         }
-        let color = ui.visuals().error_fg_color;
+        let error = ui.visuals().error_fg_color;
+        let warning = warning_color(ui.visuals().dark_mode);
         let mut jump = None;
         for diagnostic in diagnostics.iter().take(MAX_LISTED_ERRORS) {
             let text =
                 egui::RichText::new(format!("Line {}: {}", diagnostic.line, diagnostic.message))
-                    .color(color);
+                    .color(if diagnostic.error { error } else { warning });
             if ui
                 .add(
                     egui::Label::new(text)
                         .truncate()
                         .sense(egui::Sense::click()),
                 )
-                .on_hover_text("Go to the error")
+                .on_hover_text(format!("{}\n\nClick to go there", diagnostic.message))
                 .clicked()
             {
                 jump = Some(diagnostic.range.start);
@@ -860,7 +974,10 @@ mod tests {
                 Role::Plain => Color32::WHITE,
                 _ => Color32::RED,
             },
-            Stroke::new(1.0, Color32::RED),
+            Underlines {
+                error: Stroke::new(1.0, Color32::RED),
+                warning: Stroke::new(1.0, Color32::YELLOW),
+            },
         );
         let mut offset = 0;
         for section in &job.sections {
@@ -885,6 +1002,66 @@ mod tests {
         };
         assert_eq!(role_at("box("), Some(Color32::RED)); // definition
         assert_eq!(role_at("s)"), Some(Color32::WHITE));
+    }
+
+    #[test]
+    fn warnings_and_errors_get_their_own_underline() {
+        let text = "cube(size);\nsphere(r);\n";
+        let mark = |needle: &str, error: bool| {
+            let at = text.find(needle).unwrap();
+            Diagnostic::new(text, at, at + needle.len(), "m".into(), error).unwrap()
+        };
+        let underlines = Underlines {
+            error: Stroke::new(1.0, Color32::RED),
+            warning: Stroke::new(1.0, Color32::YELLOW),
+        };
+        let job = build_job(
+            text,
+            &[mark("size", false), mark("r)", true), mark("r", false)],
+            None,
+            &FontId::monospace(12.0),
+            |_| Color32::WHITE,
+            underlines,
+        );
+        let underline_of = |needle: &str| {
+            let at = text.find(needle).unwrap();
+            job.sections
+                .iter()
+                .find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0)
+                .map(|s| s.format.underline.color)
+        };
+        assert_eq!(underline_of("size"), Some(Color32::YELLOW));
+        // An error wins over a warning on the same code.
+        assert_eq!(underline_of("r)"), Some(Color32::RED));
+        assert_eq!(underline_of("cube"), Some(Color32::TRANSPARENT));
+    }
+
+    #[test]
+    fn marks_of_an_older_text_are_ignored() {
+        let dir = std::env::temp_dir().join(format!("scad-editor-marks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.scad");
+        std::fs::write(&path, "cube(size);\n").unwrap();
+        let mut editor = Editor::open(&path).unwrap();
+        let mark = CodeMark {
+            range: 5..9,
+            error: false,
+            message: "WARNING: Ignoring unknown variable \"size\"".into(),
+        };
+        editor.set_marks(editor.revision() + 1, std::slice::from_ref(&mark));
+        assert!(editor.current_marks().is_empty());
+        editor.set_marks(editor.revision(), &[mark]);
+        assert_eq!(editor.current_marks()[0].range, 5..9);
+        assert_eq!(editor.current_marks()[0].line, 1);
+        // Out of range marks (a stale text) are dropped, never panic.
+        let far = CodeMark {
+            range: 50..60,
+            error: true,
+            message: String::new(),
+        };
+        editor.set_marks(editor.revision(), &[far]);
+        assert!(editor.current_marks().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

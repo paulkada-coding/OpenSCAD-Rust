@@ -458,6 +458,7 @@ impl Evaluator {
                 continuation: None,
                 file: Some(id),
                 line,
+                span: Some(warning.range),
             });
         }
         if let Some(error) = errors.first() {
@@ -648,6 +649,7 @@ impl Evaluator {
             continuation,
             file: span.map(|_| file),
             line,
+            span,
         });
     }
 
@@ -671,6 +673,7 @@ impl Evaluator {
                 continuation: None,
                 file,
                 line,
+                span: err.span,
             });
         }
         self.messages.push(Message {
@@ -679,6 +682,7 @@ impl Evaluator {
             continuation: None,
             file,
             line,
+            span: err.span,
         });
     }
 

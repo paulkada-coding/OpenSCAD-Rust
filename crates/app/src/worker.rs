@@ -12,6 +12,7 @@ use eframe::egui;
 use mesher::{RenderOptions, RenderOutput};
 use scad_eval::{EvalOptions, Evaluator, Level, Message, SourceCache};
 
+use crate::editor::CodeMark;
 use crate::selection::Provenance;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,10 @@ pub struct JobResult {
     pub output: Option<RenderOutput>,
     /// Which code produced each triangle of the solid in `output`.
     pub provenance: Option<Provenance>,
+    /// Warnings and errors located in the evaluated text (the main file),
+    /// for the editor to underline. Parse errors are not included: the
+    /// editor finds those itself.
+    pub marks: Vec<CodeMark>,
     /// Files read by the program (main file, includes, libraries), with
     /// their modification time when the job started, for auto-reload.
     pub dependencies: Vec<(PathBuf, Option<SystemTime>)>,
@@ -133,6 +138,7 @@ fn run_job(job: &Job, cache: &SourceCache) -> JobResult {
         console: Vec::new(),
         output: None,
         provenance: None,
+        marks: Vec::new(),
         dependencies: vec![(job.path.clone(), modified_time(&job.path))],
         eval_time: Duration::ZERO,
         mesh_time: Duration::ZERO,
@@ -168,14 +174,24 @@ fn run_job(job: &Job, cache: &SourceCache) -> JobResult {
                 .push((file.path.clone(), modified_time(&file.path)));
         }
     }
+    // The evaluated text is the main file; -D values are separate sources.
+    let main = evaluator
+        .files()
+        .iter()
+        .position(|f| f.path == job.path && *f.text == *text)
+        .map(|i| i as u32);
     for message in evaluator.messages() {
         push_message(&mut result.console, &evaluator, message);
+        result.marks.extend(mark_of(message, main));
     }
     if let Some(err) = &error {
         evaluator.take_messages();
         evaluator.report_error(err);
         for message in evaluator.take_messages() {
             push_message(&mut result.console, &evaluator, &message);
+            if !err.is_parse_error() {
+                result.marks.extend(mark_of(&message, main));
+            }
         }
         for line in &err.trace {
             result.console.push(ConsoleLine {
@@ -208,6 +224,13 @@ fn run_job(job: &Job, cache: &SourceCache) -> JobResult {
                     mesher::Level::Warning => (LineKind::Warning, "WARNING"),
                     mesher::Level::Error => (LineKind::Error, "ERROR"),
                 };
+                if let Some(s) = diagnostic.source.filter(|s| Some(s.file) == main) {
+                    result.marks.push(CodeMark {
+                        range: s.start as usize..s.end as usize,
+                        error: diagnostic.level == mesher::Level::Error,
+                        message: format!("{label}: {}", diagnostic.text),
+                    });
+                }
                 result.console.push(ConsoleLine {
                     kind,
                     text: format!("{label}: {}{location}", diagnostic.text),
@@ -241,6 +264,23 @@ fn location_suffix(evaluator: &Evaluator, file: u32, line: u32) -> String {
         .unwrap_or_default()
 }
 
+/// The editor mark of an interpreter message about the main file.
+fn mark_of(message: &Message, main: Option<u32>) -> Option<CodeMark> {
+    let span = message
+        .span
+        .filter(|_| message.file.is_some() && message.file == main)?;
+    let error = match message.level {
+        Level::Error => true,
+        Level::Warning | Level::Deprecated => false,
+        Level::Echo | Level::Trace => return None,
+    };
+    Some(CodeMark {
+        range: usize::from(span.start())..usize::from(span.end()),
+        error,
+        message: format!("{}: {}", message.level.label(), message.text),
+    })
+}
+
 fn push_message(console: &mut Vec<ConsoleLine>, evaluator: &Evaluator, message: &Message) {
     let location = match (message.file, message.line) {
         (Some(file), Some(line)) => location_suffix(evaluator, file, line),
@@ -262,4 +302,59 @@ fn push_message(console: &mut Vec<ConsoleLine>, evaluator: &Evaluator, message: 
         ),
     };
     console.push(ConsoleLine { kind, text });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(code: &str) -> JobResult {
+        let job = Job {
+            generation: 1,
+            path: PathBuf::from("t.scad"),
+            source: Some(code.into()),
+            revision: 7,
+            defines: Vec::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        run_job(&job, &SourceCache::default())
+    }
+
+    #[test]
+    fn marks_locate_messages_in_the_main_file() {
+        let code = "cube(size);\nx = 1;\nx = 2;\nsphere(r = -1, $fn = \"a\");\n";
+        let result = run(code);
+        assert_eq!(result.revision, 7);
+        let texts: Vec<(&str, &str, bool)> = result
+            .marks
+            .iter()
+            .map(|m| (&code[m.range.clone()], m.message.as_str(), m.error))
+            .collect();
+        // The unknown variable is underlined where it is used.
+        assert!(
+            texts
+                .iter()
+                .any(|(c, m, e)| *c == "size" && m.contains("Ignoring unknown variable") && !e),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().all(|(_, m, _)| !m.starts_with("ECHO")),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn stopping_errors_are_marked_but_parse_errors_are_left_to_the_editor() {
+        let code = "a = 1;\nassert(a == 2, \"bad\");\ncube(1);\n";
+        let result = run(code);
+        assert!(
+            result
+                .marks
+                .iter()
+                .any(|m| m.error && code[m.range.clone()].starts_with("assert")),
+            "{:?}",
+            result.marks
+        );
+        assert!(run("cube(1;\n").marks.is_empty());
+    }
 }
