@@ -9,7 +9,7 @@
 //! region, so reproducing that walk (with `f32` coordinates, whose ties
 //! decide many diagonals) gives the same triangles.
 
-use geometry::glam::{DVec3, Vec2, Vec3};
+use geometry::glam::{DVec2, DVec3, Vec2, Vec3};
 
 /// The tessellator's face normal: the largest-area triangle spanned by the
 /// two vertices farthest apart along the axis of largest extent and any
@@ -83,14 +83,19 @@ fn long_axis(v: Vec3) -> usize {
 /// Projects a face like the tessellator: drop the dominant normal axis `i`,
 /// `s` = coordinate `i + 1`, `t` = ± coordinate `i + 2`; then flip `t` if
 /// that made the face clockwise.
-fn project_face(face: &[DVec3]) -> Vec<Vec2> {
+fn project_face(face: &[DVec3]) -> (Vec<Vec2>, Vec<DVec2>) {
     let pts: Vec<Vec3> = face.iter().map(|p| p.as_vec3()).collect();
     let n = normal(&pts);
     let i = long_axis(n);
     let sign = if n[i] > 0.0 { 1.0 } else { -1.0 };
+    let sign64 = f64::from(sign);
     let mut out: Vec<Vec2> = pts
         .iter()
         .map(|p| Vec2::new(p[(i + 1) % 3], sign * p[(i + 2) % 3]))
+        .collect();
+    let mut out64: Vec<DVec2> = face
+        .iter()
+        .map(|p| DVec2::new(p[(i + 1) % 3], sign64 * p[(i + 2) % 3]))
         .collect();
     let area: f32 = (0..out.len())
         .map(|k| {
@@ -103,8 +108,11 @@ fn project_face(face: &[DVec3]) -> Vec<Vec2> {
         for p in &mut out {
             p.y = -p.y;
         }
+        for p in &mut out64 {
+            p.y = -p.y;
+        }
     }
-    out
+    (out, out64)
 }
 
 fn vert_leq(u: Vec2, v: Vec2) -> bool {
@@ -124,7 +132,7 @@ fn edge_sign(u: Vec2, v: Vec2, w: Vec2) -> f32 {
 /// Triangles of a convex face (indices into `face`) as OpenSCAD makes
 /// them, or `None` when the projected face is not convex.
 pub fn convex_face(face: &[DVec3]) -> Option<Vec<[usize; 3]>> {
-    let pts = project_face(face);
+    let (pts, pts64) = project_face(face);
     let n = pts.len();
     let mut any = false;
     for k in 0..n {
@@ -148,7 +156,71 @@ pub fn convex_face(face: &[DVec3]) -> Option<Vec<[usize; 3]>> {
             return Some(vec![[1, 2, 3], [1, 3, 0]]);
         }
     }
-    Some(monotone(&pts))
+    let mut tris = monotone(&pts);
+    if pts64.len() >= 5 {
+        delaunay_flip(&pts64, &mut tris);
+    }
+    Some(tris)
+}
+
+fn orient2d(a: DVec2, b: DVec2, c: DVec2) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn in_circle(u: DVec2, v: DVec2, c: DVec2, d: DVec2) -> bool {
+    let (ax, ay) = (u.x - d.x, u.y - d.y);
+    let (bx, by) = (v.x - d.x, v.y - d.y);
+    let (cx, cy) = (c.x - d.x, c.y - d.y);
+    let (a2, b2, c2) = (ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy);
+    let scale = a2.max(b2).max(c2);
+    if scale == 0.0 {
+        return false;
+    }
+    let det = a2 * (bx * cy - by * cx) - b2 * (ax * cy - ay * cx) + c2 * (ax * by - ay * bx);
+    det > 1e-9 * scale * scale
+}
+
+/// Refines a triangulation of a convex polygon toward constrained Delaunay
+/// via Lawson edge flips. Cocircular polygons (det ~ 0) keep their initial
+/// diagonal tie-breaking.
+fn delaunay_flip(pts: &[DVec2], tris: &mut [[usize; 3]]) {
+    let m = tris.len();
+    let max_flips = m * m;
+    for _ in 0..max_flips {
+        let mut flipped = false;
+        'outer: for i in 0..m {
+            for e1 in 0..3 {
+                let u = tris[i][e1];
+                let v = tris[i][(e1 + 1) % 3];
+                let c = tris[i][(e1 + 2) % 3];
+                for j in (i + 1)..m {
+                    for e2 in 0..3 {
+                        if tris[j][e2] == v && tris[j][(e2 + 1) % 3] == u {
+                            let d = tris[j][(e2 + 2) % 3];
+                            let a1 = orient2d(pts[c], pts[u], pts[d]);
+                            let a2 = orient2d(pts[d], pts[v], pts[c]);
+                            let cur_deg = orient2d(pts[u], pts[v], pts[c]) == 0.0
+                                || orient2d(pts[v], pts[u], pts[d]) == 0.0;
+                            let want_flip = if cur_deg {
+                                a1 > 0.0 && a2 > 0.0
+                            } else {
+                                a1 > 0.0 && a2 > 0.0 && in_circle(pts[u], pts[v], pts[c], pts[d])
+                            };
+                            if want_flip {
+                                tris[i] = [c, u, d];
+                                tris[j] = [d, v, c];
+                                flipped = true;
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !flipped {
+            break;
+        }
+    }
 }
 
 /// Triangles (indices into `pts`) of a counter-clockwise monotone polygon,
@@ -275,6 +347,19 @@ mod tests {
             sorted(convex_face(&trapezoid).unwrap()),
             vec![[0, 1, 2], [0, 2, 3]]
         );
+    }
+
+    #[test]
+    fn pentagon_with_colinear_edge_has_no_degenerate_triangle() {
+        let pent = [
+            DVec3::new(10.0, 15.0, 4.75),
+            DVec3::new(11.25, 15.0, 4.75),
+            DVec3::new(11.25, 15.0, 5.25),
+            DVec3::new(10.25, 15.0, 5.25),
+            DVec3::new(10.0, 15.0, 5.25),
+        ];
+        let tris = convex_face(&pent).unwrap();
+        assert_eq!(sorted(tris), vec![[0, 1, 3], [0, 3, 4], [1, 2, 3]]);
     }
 
     #[test]
