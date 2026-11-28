@@ -206,26 +206,27 @@ impl<'a> Evaluator<'a> {
                 let mesh = ps.triangulate();
                 let m = match Manifold::from_mesh(&mesh) {
                     Ok(m) => m,
-                    Err(err) => {
-                        self.warn(
-                            format!("PolySet -> Manifold conversion failed: {}", error_name(err)),
-                            None,
-                        );
-                        match Manifold::from_mesh_merged(&mesh) {
-                            Ok(m) => m,
-                            Err(err) => {
-                                self.error("[manifold] Input mesh is not closed!", None);
-                                self.error(
-                                    format!(
-                                        "[manifold] Surface_mesh -> Manifold conversion failed: {}",
-                                        error_name(err)
-                                    ),
-                                    None,
-                                );
-                                return None;
-                            }
+                    Err(_) => match Manifold::from_mesh_merged(&mesh) {
+                        Ok(m) => m,
+                        Err(err) => {
+                            self.warn(
+                                format!(
+                                    "PolySet -> Manifold conversion failed: {}\nTrying to repair and reconstruct mesh..",
+                                    error_name(err)
+                                ),
+                                None,
+                            );
+                            self.error("[manifold] Input mesh is not closed!", None);
+                            self.error(
+                                format!(
+                                    "[manifold] Surface_mesh -> Manifold conversion failed: {}",
+                                    error_name(err)
+                                ),
+                                None,
+                            );
+                            return None;
                         }
-                    }
+                    },
                 };
                 // A fresh original ID, so its triangles can be traced back.
                 let Some(id) = source else {

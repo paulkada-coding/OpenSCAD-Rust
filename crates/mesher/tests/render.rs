@@ -169,7 +169,9 @@ fn diagnostics_like_openscad() {
     assert!((solid(&out).volume() - 1.0).abs() < 1e-12);
     assert_eq!(
         out.warnings,
-        ["PolySet -> Manifold conversion failed: NotManifold"]
+        [
+            "PolySet -> Manifold conversion failed: NotManifold\nTrying to repair and reconstruct mesh.."
+        ]
     );
     assert!(
         out.diagnostics
