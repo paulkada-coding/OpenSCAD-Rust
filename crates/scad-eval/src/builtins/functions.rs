@@ -273,64 +273,12 @@ pub fn call(ev: &mut Evaluator, name: &str, args: Arguments, span: Span) -> Eval
     })
 }
 
+pub use geometry::{cos_degrees, sin_degrees};
+
 /// Quadrant (0..4) when `x` is an exact multiple of 90°.
 fn right_angle_quadrant(x: f64) -> Option<i64> {
     let q = x / 90.0;
     (q.fract() == 0.0 && q.abs() < 1e15).then(|| (q as i64).rem_euclid(4))
-}
-
-/// Sine in degrees, exact at multiples of 30° and 45°, with OpenSCAD's
-/// signs of zero (`sin(180)` is -0).
-pub fn sin_degrees(x: f64) -> f64 {
-    if !x.is_finite() {
-        return f64::NAN;
-    }
-    if let Some(quadrant) = right_angle_quadrant(x) {
-        return match quadrant {
-            0 if x == 0.0 => x,
-            0 => 0.0,
-            1 => 1.0,
-            2 => -0.0,
-            _ => -1.0,
-        };
-    }
-    let r = x.rem_euclid(360.0);
-    let (half, root2, root3) = (0.5, 2f64.sqrt() / 2.0, 3f64.sqrt() / 2.0);
-    match r {
-        30.0 | 150.0 => half,
-        210.0 | 330.0 => -half,
-        45.0 | 135.0 => root2,
-        225.0 | 315.0 => -root2,
-        60.0 | 120.0 => root3,
-        240.0 | 300.0 => -root3,
-        _ => r.to_radians().sin(),
-    }
-}
-
-/// Cosine in degrees, exact like [`sin_degrees`].
-pub fn cos_degrees(x: f64) -> f64 {
-    if !x.is_finite() {
-        return f64::NAN;
-    }
-    if let Some(quadrant) = right_angle_quadrant(x) {
-        return match quadrant {
-            0 => 1.0,
-            1 => 0.0,
-            2 => -1.0,
-            _ => -0.0,
-        };
-    }
-    let r = x.rem_euclid(360.0);
-    let (half, root2, root3) = (0.5, 2f64.sqrt() / 2.0, 3f64.sqrt() / 2.0);
-    match r {
-        60.0 | 300.0 => half,
-        120.0 | 240.0 => -half,
-        45.0 | 315.0 => root2,
-        135.0 | 225.0 => -root2,
-        30.0 | 330.0 => root3,
-        150.0 | 210.0 => -root3,
-        _ => r.to_radians().cos(),
-    }
 }
 
 fn tan_degrees(x: f64) -> f64 {

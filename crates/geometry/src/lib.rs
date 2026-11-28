@@ -8,12 +8,14 @@ use std::collections::HashMap;
 pub mod csg;
 mod csg_text;
 mod format;
+mod trig;
 
 pub use csg_text::to_csg_text;
 
 pub use format::{format_number, format_number_csg};
 pub use glam;
 use glam::DVec3;
+pub use trig::{cos_degrees, sin_degrees};
 
 /// Axis-aligned bounding box. An empty box has `min > max`.
 #[derive(Debug, Clone, Copy, PartialEq)]
