@@ -1,7 +1,7 @@
 # OpenSCAD-Rust
 
 A desktop app and an **OpenSCAD engine written from scratch in Rust**: it opens `.scad` files,
-evaluates them with a native interpreter, displays the model on the GPU and exports STL.
+evaluates them with a native interpreter, displays the model on the GPU and exports STL and 3MF.
 OpenSCAD does not need to be installed: the official binary is only used as a reference in the
 compatibility tests.
 
@@ -31,11 +31,11 @@ almost all builtin functions, `echo`/`assert`, `text()` with bundled fonts,
 
 **Geometry.** 2D and 3D primitives tessellated exactly like OpenSCAD, transformations, `union` /
 `difference` / `intersection`, `hull`, `minkowski`, `offset`, `linear_extrude`,
-`rotate_extrude`, `projection`, `text`, `import` of STL/OFF, `surface` from `.dat` files, the
+`rotate_extrude`, `projection`, `text`, `import` of STL/OFF/3MF, `surface` from `.dat` files, the
 `!`, `#`, `%`, `*` modifiers.
 
 **App.**
-- Opens `.scad` and `.stl` files from the menu, by drag and drop or from the command line.
+- Opens `.scad`, `.stl` and `.3mf` files from the menu, by drag and drop or from the command line.
 - Reloads automatically when the file or its dependencies change on disk: edit the code in your
   favourite editor and see the result right away.
 - **Customizer** ("Parameters" panel): the parameters annotated in the file (`// [min:step:max]`,
@@ -50,7 +50,8 @@ almost all builtin functions, `echo`/`assert`, `text()` with bundled fonts,
 - Console with OpenSCAD's messages (`ECHO`, `WARNING`, `ERROR`) and their location in the code.
 - Preset views, perspective/orthographic, grid, axes, edges; `#` shown in transparent red and
   `%` in transparent grey.
-- Binary or ASCII STL export.
+- 3MF export for slicers (millimeters, with the colors given by `color()`), binary or ASCII STL
+  export.
 - Persistent settings, including a constant frame rate that prevents flicker on G-Sync/VRR
   monitors (OLED panels especially).
 
@@ -104,6 +105,7 @@ The first build takes a few minutes (Manifold is C++); later builds are fast.
 | Key | Action |
 |---|---|
 | `Ctrl+O` | Open file |
+| `Ctrl+Shift+E` | Export 3MF |
 | `Ctrl+E` | Export STL |
 | `F5` | Reload |
 | `F` | Frame the model |
@@ -115,6 +117,7 @@ The first build takes a few minutes (Manifold is C++); later builds are fast.
 scadr -o model.stl model.scad                    # ASCII STL (like OpenSCAD)
 scadr -o model.stl --export-format binstl model.scad
 scadr -o model.off model.scad
+scadr -o model.3mf model.scad                    # 3MF with the colors of color()
 scadr -o model.csg model.scad                    # CSG tree
 scadr -o model.echo model.scad                   # messages only
 scadr -D "width=40" -D "label=\"hello\"" -o out.stl model.scad
@@ -151,7 +154,7 @@ crates/
   geometry/        meshes, CSG tree with references to the source code
   manifold/        Manifold CSG kernel (C++, vendored) with safe Rust bindings
   mesher/          CSG tree → meshes, OpenSCAD-identical tessellation
-  mesh-io/         STL/OFF reading and writing
+  mesh-io/         STL/OFF/3MF reading and writing
   render/          wgpu rendering (also windowless, to PNG)
   viewer/          interactive 3D viewport widget, shared by desktop and web
   web-viewer/      the viewer in a web page (WebAssembly) with a JavaScript API
@@ -177,7 +180,7 @@ Developer documentation:
 2. [x] Complete OpenSCAD language
 3. [x] 3D rendering and STL export
 4. [x] Customizer: parameters from comments, sliders, presets
-5. [ ] SVG/DXF/3MF/OBJ import, 3MF/OBJ export, remaining geometry cases
+5. [ ] SVG/DXF/OBJ import, OBJ export, remaining geometry cases (3MF import and export done)
 6. [ ] Compatibility with real-world libraries (BOSL2, MCAD)
 7. [ ] Integrated AI assistant (Claude, Gemini)
 8. [ ] Direct modelling

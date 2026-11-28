@@ -25,6 +25,8 @@ use viewer::{PickRay, Viewport};
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
 const EXPORT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+const EXPORT_3MF: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::E);
 const RELOAD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F5);
 const FIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::F);
 const CLEAR_SELECTION: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, Key::Escape);
@@ -32,10 +34,18 @@ const CLEAR_SELECTION: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE,
 /// How often open files are checked for changes on disk.
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
 
+/// What File → Export writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Stl(StlFormat),
+    ThreeMf,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DocumentKind {
     Scad,
-    Stl,
+    /// A mesh file (STL, 3MF): geometry only, no code.
+    Mesh,
 }
 
 /// Measurements of the displayed geometry.
@@ -69,6 +79,9 @@ struct Document {
     evaluated_revision: u64,
     /// The exportable solid, when the result is 3D.
     solid: Option<Mesh>,
+    /// Color of each triangle of `solid` (outermost `color()`), empty when
+    /// nothing is colored: written to 3MF exports.
+    colors: Vec<Option<[f64; 4]>>,
     /// Which code produced each triangle of `solid` (`.scad` only).
     provenance: Option<Provenance>,
     /// The picked code, highlighted in the viewport.
@@ -94,6 +107,7 @@ impl Document {
             editor,
             evaluated_revision: 0,
             solid: None,
+            colors: Vec::new(),
             provenance: None,
             selection: None,
             is_planar: false,
@@ -105,9 +119,9 @@ impl Document {
     }
 }
 
-struct PendingStl {
+struct PendingMesh {
     path: PathBuf,
-    result: Receiver<Result<Mesh, mesh_io::StlError>>,
+    result: Receiver<Result<Mesh, String>>,
 }
 
 enum Status {
@@ -130,7 +144,7 @@ pub struct ViewerApp {
     customizer: Option<CustomizerState>,
     persisted_customizer: PersistedCustomizer,
     show_customizer: bool,
-    loading_stl: Option<PendingStl>,
+    loading_mesh: Option<PendingMesh>,
     console: Vec<ConsoleLine>,
     show_console: bool,
     show_editor: bool,
@@ -163,7 +177,7 @@ impl ViewerApp {
             customizer: None,
             persisted_customizer: PersistedCustomizer::load(cc.storage),
             show_customizer: true,
-            loading_stl: None,
+            loading_mesh: None,
             console: Vec::new(),
             show_console: true,
             show_editor: true,
@@ -201,7 +215,7 @@ impl ViewerApp {
 
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
         if !has_extension(&path, "scad") {
-            self.start_stl_loading(path, ctx);
+            self.start_mesh_loading(path, ctx);
             return;
         }
         let editor = match Editor::open(&path) {
@@ -274,9 +288,9 @@ impl ViewerApp {
                 }
                 self.code_changed();
             }
-            DocumentKind::Stl => {
+            DocumentKind::Mesh => {
                 let path = doc.path.clone();
-                self.start_stl_loading(path, ctx);
+                self.start_mesh_loading(path, ctx);
             }
         }
     }
@@ -295,23 +309,23 @@ impl ViewerApp {
         }
     }
 
-    fn start_stl_loading(&mut self, path: PathBuf, ctx: &egui::Context) {
+    fn start_mesh_loading(&mut self, path: PathBuf, ctx: &egui::Context) {
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let source = path.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(mesh_io::read_stl_file(&source));
+            let _ = sender.send(read_mesh_file(&source));
             ctx.request_repaint();
         });
         self.status = Status::Info(format!("Loading {}…", file_name(&path)));
-        self.loading_stl = Some(PendingStl {
+        self.loading_mesh = Some(PendingMesh {
             path,
             result: receiver,
         });
     }
 
-    fn poll_stl_loading(&mut self) {
-        let Some(pending) = &self.loading_stl else {
+    fn poll_mesh_loading(&mut self) {
+        let Some(pending) = &self.loading_mesh else {
             return;
         };
         let outcome = match pending.result.try_recv() {
@@ -319,26 +333,26 @@ impl ViewerApp {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
                 self.status = Status::Error("loading interrupted".into());
-                self.loading_stl = None;
+                self.loading_mesh = None;
                 return;
             }
         };
         let path = pending.path.clone();
-        self.loading_stl = None;
+        self.loading_mesh = None;
 
         match outcome {
             Ok(mesh) => {
                 let reloading = self
                     .document
                     .as_ref()
-                    .is_some_and(|d| d.path == path && d.kind == DocumentKind::Stl);
+                    .is_some_and(|d| d.path == path && d.kind == DocumentKind::Mesh);
                 if !reloading {
                     if let Some(prev) = &self.customizer {
                         prev.persist_into(&mut self.persisted_customizer);
                     }
                     self.customizer = None;
                     self.console.clear();
-                    self.document = Some(Document::new(path.clone(), DocumentKind::Stl, None));
+                    self.document = Some(Document::new(path.clone(), DocumentKind::Mesh, None));
                 }
                 self.status = Status::Info(format!(
                     "Opened {} ({} triangles)",
@@ -354,6 +368,7 @@ impl ViewerApp {
                     doc.stats = Some(Stats::of(&mesh, true));
                     doc.is_planar = false;
                     doc.solid = Some(mesh);
+                    doc.colors = Vec::new();
                 }
             }
             Err(err) => {
@@ -416,6 +431,11 @@ impl ViewerApp {
             Shape::Solid(mesh) if !mesh.is_empty() => Some(mesh.clone()),
             _ => None,
         };
+        doc.colors = if doc.solid.is_some() {
+            output.triangle_colors()
+        } else {
+            Vec::new()
+        };
         doc.provenance = result.provenance.filter(|_| doc.solid.is_some());
         // Keep the selection while the code it points to is unchanged
         // (e.g. a new Customizer value).
@@ -439,7 +459,7 @@ impl ViewerApp {
         let fit = self
             .document
             .as_ref()
-            .is_some_and(|d| d.kind == DocumentKind::Stl);
+            .is_some_and(|d| d.kind == DocumentKind::Mesh);
         self.viewport
             .set_layers(&self.render_state.device, layers, fit);
     }
@@ -464,8 +484,10 @@ impl ViewerApp {
         };
         let selection = match (&doc.provenance, doc.kind) {
             (Some(provenance), _) => provenance.select(hit.triangle),
-            (None, DocumentKind::Stl) => {
-                self.status = Status::Info("STL files do not record the code of the model".into());
+            (None, DocumentKind::Mesh) => {
+                self.status = Status::Info(
+                    "Mesh files (STL, 3MF) do not record the code of the model".into(),
+                );
                 return;
             }
             (None, DocumentKind::Scad) => None,
@@ -545,7 +567,7 @@ impl ViewerApp {
         let Some(doc) = &mut self.document else {
             return;
         };
-        if doc.pending.is_some() || self.loading_stl.is_some() {
+        if doc.pending.is_some() || self.loading_mesh.is_some() {
             return;
         }
         // The edited file itself is the editor's business.
@@ -586,41 +608,70 @@ impl ViewerApp {
     fn open_dialog(&mut self, ctx: &egui::Context) {
         let picked = rfd::FileDialog::new()
             .set_title("Open model")
-            .add_filter("Models (OpenSCAD, STL)", &["scad", "stl"])
+            .add_filter("Models (OpenSCAD, STL, 3MF)", &["scad", "stl", "3mf"])
             .add_filter("OpenSCAD", &["scad"])
             .add_filter("STL", &["stl"])
+            .add_filter("3MF", &["3mf"])
             .pick_file();
         if let Some(path) = picked {
             self.request_open(path, ctx);
         }
     }
 
-    fn export_dialog(&mut self, format: StlFormat) {
+    fn export_dialog(&mut self, format: ExportFormat) {
         let Some(doc) = &self.document else {
             return;
         };
+        let (label, ext) = match format {
+            ExportFormat::Stl(_) => ("STL", "stl"),
+            ExportFormat::ThreeMf => ("3MF", "3mf"),
+        };
         let Some(solid) = &doc.solid else {
             self.status = Status::Error(if doc.is_planar {
-                "Result is 2D: STL requires a 3D object".into()
+                format!("Result is 2D: {label} requires a 3D object")
             } else {
                 "Nothing to export".into()
             });
             return;
         };
-        let default_name = doc
+        let stem = doc
             .path
             .file_stem()
-            .map(|s| format!("{}.stl", s.to_string_lossy()))
-            .unwrap_or_else(|| "model.stl".into());
+            .map_or_else(|| "model".into(), |s| s.to_string_lossy().into_owned());
         let picked = rfd::FileDialog::new()
-            .set_title("Export STL")
-            .add_filter("STL", &["stl"])
-            .set_file_name(default_name)
+            .set_title(format!("Export {label}"))
+            .add_filter(label, &[ext])
+            .set_file_name(format!("{stem}.{ext}"))
             .save_file();
         let Some(path) = picked else {
             return;
         };
-        self.status = match mesh_io::write_stl_file(solid, &path, format) {
+        let mut bytes = Vec::new();
+        let encoded = match format {
+            ExportFormat::Stl(stl) => mesh_io::write_stl(solid, &mut bytes, stl),
+            ExportFormat::ThreeMf => {
+                // Invalid colors (a channel outside 0..=1) are written black,
+                // like OpenSCAD; the console already warned about them.
+                let colors: Vec<Option<mesh_io::Rgb8>> = doc
+                    .colors
+                    .iter()
+                    .map(|c| c.map(|rgba| mesh_io::rgb8(rgba).unwrap_or([0, 0, 0])))
+                    .collect();
+                let options = mesh_io::ThreeMfOptions {
+                    title: doc
+                        .path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned()),
+                    creation_date: Some(mesh_io::threemf::creation_date(SystemTime::now())),
+                    object_name: stem,
+                    ..Default::default()
+                };
+                mesh_io::write_3mf(solid, &colors, &options, &mut bytes)
+            }
+        };
+        // Written atomically: a failed export never leaves half a file.
+        let written = encoded.and_then(|()| scad_customizer::write_file_atomic(&path, &bytes));
+        self.status = match written {
             Ok(()) => Status::Info(format!("Exported {}", path.display())),
             Err(err) => Status::Error(format!("Export failed: {err}")),
         };
@@ -634,7 +685,7 @@ impl ViewerApp {
                 .dropped_files
                 .iter()
                 .map(|f| f.path().to_path_buf())
-                .find(|p| has_extension(p, "stl") || has_extension(p, "scad"))
+                .find(|p| has_extension(p, "scad") || is_mesh_file(p))
         });
         if let Some(path) = dropped {
             self.request_open(path, ctx);
@@ -648,8 +699,12 @@ impl ViewerApp {
         if ctx.input_mut(|i| i.consume_shortcut(&SAVE)) {
             self.save();
         }
+        // The longer shortcut first: Ctrl+E also matches Ctrl+Shift+E.
+        if ctx.input_mut(|i| i.consume_shortcut(&EXPORT_3MF)) {
+            self.export_dialog(ExportFormat::ThreeMf);
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&EXPORT)) {
-            self.export_dialog(StlFormat::Binary);
+            self.export_dialog(ExportFormat::Stl(StlFormat::Binary));
         }
         if ctx.input_mut(|i| i.consume_shortcut(&RELOAD)) {
             self.reload(ctx);
@@ -699,6 +754,17 @@ impl ViewerApp {
                 }
                 ui.separator();
                 let has_solid = self.document.as_ref().is_some_and(|d| d.solid.is_some());
+                let shortcut = ui.ctx().format_shortcut(&EXPORT_3MF);
+                if ui
+                    .add_enabled(
+                        has_solid,
+                        egui::Button::new("Export 3MF…").shortcut_text(shortcut),
+                    )
+                    .on_hover_text("For slicers: millimeters, with the colors of color()")
+                    .clicked()
+                {
+                    self.export_dialog(ExportFormat::ThreeMf);
+                }
                 let shortcut = ui.ctx().format_shortcut(&EXPORT);
                 if ui
                     .add_enabled(
@@ -707,13 +773,13 @@ impl ViewerApp {
                     )
                     .clicked()
                 {
-                    self.export_dialog(StlFormat::Binary);
+                    self.export_dialog(ExportFormat::Stl(StlFormat::Binary));
                 }
                 if ui
                     .add_enabled(has_solid, egui::Button::new("Export STL (ASCII)…"))
                     .clicked()
                 {
-                    self.export_dialog(StlFormat::Ascii);
+                    self.export_dialog(ExportFormat::Stl(StlFormat::Ascii));
                 }
                 ui.separator();
                 if ui.button("Settings…").clicked() {
@@ -1048,7 +1114,7 @@ impl ViewerApp {
 
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let busy = self.loading_stl.is_some()
+            let busy = self.loading_mesh.is_some()
                 || self.document.as_ref().is_some_and(|d| d.pending.is_some());
             if busy {
                 ui.spinner();
@@ -1101,7 +1167,7 @@ fn layers_of(output: &RenderOutput) -> Vec<LayerMesh<'_>> {
 impl eframe::App for ViewerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_stl_loading();
+        self.poll_mesh_loading();
         self.poll_worker();
         self.watch_files(&ctx);
         self.handle_dropped_files(&ctx);
@@ -1223,6 +1289,22 @@ fn file_name(path: &Path) -> String {
 fn has_extension(path: &Path, ext: &str) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Mesh files the app opens (geometry only).
+const MESH_EXTENSIONS: &[&str] = &["stl", "3mf"];
+
+fn is_mesh_file(path: &Path) -> bool {
+    MESH_EXTENSIONS.iter().any(|e| has_extension(path, e))
+}
+
+/// Reads an STL or a 3MF file (3MF in millimeters, whatever its unit).
+fn read_mesh_file(path: &Path) -> Result<Mesh, String> {
+    if has_extension(path, "3mf") {
+        mesh_io::read_3mf_file(path).map_err(|e| e.to_string())
+    } else {
+        mesh_io::read_stl_file(path).map_err(|e| e.to_string())
+    }
 }
 
 fn format_point(p: geometry::glam::DVec3) -> String {

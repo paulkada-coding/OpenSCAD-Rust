@@ -68,11 +68,29 @@ pub fn import(ev: &mut Evaluator, node: &Node) -> Geom {
                     })
                 })
                 .map_err(|e| e.to_string()),
+            // Observed: OpenSCAD ignores the 3MF unit (an inch model imports
+            // in inches), applies the build and component transforms, and
+            // reads coordinates as 32-bit floats (`-4.619397` becomes
+            // `-4.619397163391113`).
+            "3mf" => std::fs::read(path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| mesh_io::read_3mf_model(&bytes).map_err(|e| e.to_string()))
+                .map(|model| {
+                    Some(PolySet {
+                        faces: model.mesh.triangles.iter().map(|t| t.to_vec()).collect(),
+                        vertices: model
+                            .mesh
+                            .vertices
+                            .iter()
+                            .map(|v| v.as_vec3().as_dvec3())
+                            .collect(),
+                    })
+                }),
             _ => Ok(None),
         }
     };
     match ext.as_str() {
-        "stl" | "off" => {
+        "stl" | "off" | "3mf" => {
             if !path.is_file() {
                 ev.warn(format!("Can't open import file '{display}'"), src);
                 return Geom::Empty;
@@ -85,7 +103,7 @@ pub fn import(ev: &mut Evaluator, node: &Node) -> Geom {
                 }
             }
         }
-        "svg" | "dxf" | "3mf" | "obj" | "amf" | "png" => {
+        "svg" | "dxf" | "obj" | "amf" | "png" => {
             ev.warn(
                 format!("import() of .{ext} files is not supported yet: '{display}'"),
                 src,

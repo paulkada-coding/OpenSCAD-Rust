@@ -72,7 +72,13 @@ pub struct Evaluator<'a> {
     /// Parallel to `sources`: the chain of nodes that produced each one,
     /// outermost first, ending with the source itself.
     pub source_paths: Vec<Vec<SourceRef>>,
-    source_index: HashMap<Vec<SourceRef>, u32>,
+    /// Parallel to `sources`: the color of the outermost `color()` around
+    /// each one, as given (possibly invalid), when there is one.
+    pub source_colors: Vec<Option<[f64; 4]>>,
+    /// (chain, color bits) -> index into `sources`.
+    source_index: HashMap<(Vec<SourceRef>, Option<[u64; 4]>), u32>,
+    /// Color of the outermost `color()` around the node being evaluated.
+    color: Option<[f64; 4]>,
     /// Sources of the node being evaluated and of its ancestors.
     path: Vec<SourceRef>,
     /// Kernel original ID -> index into `sources`.
@@ -100,7 +106,9 @@ impl<'a> Evaluator<'a> {
             diagnostics: Vec::new(),
             sources: Vec::new(),
             source_paths: Vec::new(),
+            source_colors: Vec::new(),
             source_index: HashMap::new(),
+            color: None,
             path: Vec::new(),
             original_sources: HashMap::new(),
             world: DMat4::IDENTITY,
@@ -152,18 +160,28 @@ impl<'a> Evaluator<'a> {
     /// Index into `sources` of `source` reached through the current chain
     /// of nodes: the same code reached through different module calls gets
     /// different entries, so a picked triangle can show the whole chain.
+    /// The same chain under different colors (a `color()` inside a loop)
+    /// also gets different entries.
     fn source_id(&mut self, source: Option<SourceRef>) -> Option<u32> {
         let source = source?;
         let mut path = self.path.clone();
         if path.last() != Some(&source) {
             path.push(source);
         }
+        let color = self.color;
+        let key = (path, color.map(|c| c.map(f64::to_bits)));
         let next = self.sources.len() as u32;
-        Some(*self.source_index.entry(path).or_insert_with_key(|path| {
-            self.sources.push(source);
-            self.source_paths.push(path.clone());
-            next
-        }))
+        Some(
+            *self
+                .source_index
+                .entry(key)
+                .or_insert_with_key(|(path, _)| {
+                    self.sources.push(source);
+                    self.source_paths.push(path.clone());
+                    self.source_colors.push(color);
+                    next
+                }),
+        )
     }
 
     /// Tags a kernel solid built for `node` as an original mesh, so that
@@ -243,9 +261,18 @@ impl<'a> Evaluator<'a> {
     fn eval_node(&mut self, node: &Node) -> Result<Geom> {
         let src = node.source;
         Ok(match &node.kind {
-            NodeKind::Group { .. } | NodeKind::Union | NodeKind::Color { .. } => {
+            NodeKind::Group { .. } | NodeKind::Union => {
                 let children = self.eval_children(&node.children)?;
                 self.union(children, src)
+            }
+            NodeKind::Color { rgba } => {
+                // Observed (3MF export): the outermost color() wins, even an
+                // invalid one (`color("nonsense") color("red")` is invalid).
+                let saved = self.color;
+                self.color = saved.or(Some(*rgba));
+                let children = self.eval_children(&node.children);
+                self.color = saved;
+                self.union(children?, src)
             }
             NodeKind::Render { .. } => {
                 let children = self.eval_children(&node.children)?;

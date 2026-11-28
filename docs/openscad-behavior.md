@@ -970,13 +970,13 @@ Windows, e.g. `-4644214685`), `0` if the file does not exist; no warning for mis
   (observed: `[0:0.1:1]` → 11, `[0:1/3:1]` → 4, `[0:0.2:1]` → 6).
 - Exact `timestamp` value in `import`/`surface` (appears to be a quirky Windows file-time conversion).
 - Exact numeric values of `textmetrics`/`fontmetrics` depend on the bundled fonts.
-- `.stl`/`.off` export is covered in §16; `.3mf`, `.obj`, `.wrl`, `.svg`, `.dxf` are not covered yet.
+- `.stl`/`.off`/`.3mf` export is covered in §16; `.obj`, `.wrl`, `.svg`, `.dxf` are not covered yet.
 - Exact binary snap grid used on 2D boolean results (§16.7).
 - Exact message text when an existing output file is not writable.
 
 ---
 
-## 16. Geometry Export (`-o file.stl`, `-o file.off`)
+## 16. Geometry Export (`-o file.stl`, `-o file.off`, `-o file.3mf`)
 
 Observed via `openscad -o out.stl in.scad` (default backend is Manifold; `--backend=manifold` changes
 nothing). Implemented in `scadr` (`crates/scadr`), verified by the `tests/compat/geometry` corpus
@@ -1003,8 +1003,8 @@ nothing). Implemented in `scadr` (`crates/scadr`), verified by the `tests/compat
 | missing output directory | blank line, `'nodir' is not a directory for output file nodir\cube.stl - Skipping`, blank line |
 | missing input file | `Can't open input file 'nosuch.scad'!` followed by a blank line |
 
-In `scadr`, an OpenSCAD-valid format that is not supported yet (`3mf`, `svg`…) prints
-`ERROR: export format '3mf' is not supported by scadr yet.` and exits with code 1.
+In `scadr`, an OpenSCAD-valid format that is not supported yet (`wrl`, `svg`…) prints
+`ERROR: export format 'wrl' is not supported by scadr yet.` and exits with code 1.
 
 ### 16.2 Messages and Exit Codes
 
@@ -1122,6 +1122,45 @@ OFF
 - `scadr` writes the same layout using full-precision coordinates (§16.4 format), triangles only, no
   colors. The reader (`mesh_io::read_off`) also accepts OpenSCAD's files (fan-triangulated polygons,
   colors ignored).
+
+### 16.6b 3MF
+
+Observed with `openscad -o out.3mf` (lib3mf writer) and by importing 3MF files back.
+
+- Package: `[Content_Types].xml`, `_rels/.rels` → `/3D/3dmodel.model`, deflated, entry dates
+  1980-00-00. Model `unit="millimeter"`, metadata `Title` (input file name), `Application`,
+  `CreationDate` (UTC, `2026-11-28T16:39:08Z`), one object named `OpenSCAD Model` with a production
+  extension `p:UUID`, one build item.
+- Coordinates with 6 decimals (`10.000000`, but `0` for zero).
+- Colors: a `basematerials` group; entry 0 is `Default` `#F9D72C`, used by the object
+  (`pid="1" pindex="0"`); every other color is `Color N` in order of first use, and a colored triangle
+  carries `pid="1" p1="N"`. Colors are written `#RRGGBB00` (alpha always `00`, whatever `color()`
+  says). Channels are **truncated** to 8 bits (`0.5` → `7F`, `0.25` → `3F`, `0.998` → `FE`).
+- Which color a triangle gets:
+  - the **outermost** `color()` around the primitive wins: `color("green") color("white") cube()` is
+    green, and an invalid outer color (`color("nonsense")`, a channel outside 0..1) overrides a valid
+    inner one;
+  - an invalid color is written black, with `WARNING: Invalid color in 3MF export` (no location)
+    once per distinct color, printed before the render summary;
+  - faces cut by a `difference()` operand take that operand's color; when the cutting operand is
+    uncolored they get `#9DCB51` (the green of the "CGAL face back" color), even in a model with no
+    `color()` at all; uncolored faces of the first operand, and of `union()`/`intersection()`
+    operands, stay `Default`;
+  - several `color()` values in a loop give separate colors for the same code.
+- Export options (`-O export-3mf/...`): `color-mode`, `unit`, `color`, `material-type`,
+  `decimal-precision`, `add-meta-data`, `meta-data-*`.
+- `import("x.3mf")`: build item and component transforms are applied, the model **unit is ignored**
+  (an inch model imports in inches), coordinates are read as 32-bit floats (`-4.619397` becomes
+  `-4.619397163391113`). Cases `import_3mf` and `import_3mf_unit_transform`.
+
+`scadr` and the app (`mesh_io::write_3mf`, colors from `mesher::RenderOutput::triangle_colors`)
+follow these rules with three deliberate differences: shortest round-trip coordinates instead of 6
+decimals, opaque `#RRGGBB` colors (an alpha of `00` means fully transparent in the 3MF
+specification), and faces cut by an uncolored operand stay uncolored instead of green, so that a
+model without `color()` prints with a single filament. No `p:UUID`, `Application` names this
+project, and the object is named after the input file. `mesh_io::read_3mf` (used by the app to open
+`.3mf` files) converts to millimeters and follows the production extension's `p:path` parts written
+by slicers; the `import()` path keeps the file's unit like OpenSCAD.
 
 ### 16.7 Geometry Observations (From the Corpus)
 

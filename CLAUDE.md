@@ -64,7 +64,7 @@ crates/
   manifold/        vendored Manifold v3.5.4 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
   geometry/        indexed f64 mesh, Aabb, volume/area, sharp edges, CSG tree (`Node` with `source` + `root_call`) and `.csg` export
   mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import, triangle→source provenance with the chain of calls
-  mesh-io/         STL (binary/ASCII, OpenSCAD format) and OFF, reading and writing; later 3MF/OBJ, SVG/DXF import
+  mesh-io/         STL (binary/ASCII, OpenSCAD format), OFF and 3MF (with colors; own small ZIP module), reading and writing; later OBJ, SVG/DXF import
   render/          offscreen wgpu Scene (MSAA 4x, sRGB encode pass), Z-up OrbitCamera, picking rays, selection highlight, headless rendering → PNG (native only); builds for wasm32 (WebGPU/WebGL 2)
   viewer/          egui viewport widget (Scene + camera + mouse + picking rays), shared by `app` and `web-viewer`
   web-viewer/      wasm32 cdylib: the viewer in a web page (`eframe` web, WebGPU → WebGL 2), JS API `WebViewer` (`load_stl`, `set_mesh`); `www/index.html`; empty on native
@@ -73,7 +73,7 @@ crates/
 tools/
   compat-runner/   automatic parallel comparison with OpenSCAD Nightly's expected outputs (text, `--params`, `--geometry`, `--scadtest <library>`)
 examples/          sample .scad files (+ STL generated with OpenSCAD)
-tests/compat/      text suite (236 `.csg`/`.log` cases) + `params/` (17 `.param`/`.log` cases) + `geometry/` (101 cases with OpenSCAD mesh metrics)
+tests/compat/      text suite (236 `.csg`/`.log` cases) + `params/` (17 `.param`/`.log` cases) + `geometry/` (103 cases with OpenSCAD mesh metrics)
 ```
 
 Rendering notes:
@@ -98,7 +98,7 @@ Principles:
 2. [x] **Language** — parser, expressions, functions, modules, `echo`, tests vs OpenSCAD (**215/215 — 100%**)
 3. [x] **First render** — 3D primitives, transformations, Manifold booleans, STL export (**99/100 geometry cases**)
 4. [x] **Customizer** — parameters from `// [min:step:max]` comments, `.param` export (**17/17 — 100%**), sliders, `<stem>.json` presets (`-p`/`-P`), live debounced rendering, CST "Apply to file" (merged 2026-11-01)
-5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface. Missing: SVG/DXF/3MF/OBJ import, PNG surface, `linear_extrude` subdivision rule with non-uniform scale, "octa" sphere with `$fn > 12`
+5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28). Missing: SVG/DXF/OBJ import, PNG surface, `linear_extrude` subdivision rule with non-uniform scale, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
 8. [ ] **Direct modelling**
@@ -245,6 +245,16 @@ Principles:
   behavior fixed), geometry 40/60/1 (new case: repeated polyhedron points). Details and remaining
   differences in `docs/next-steps.md` §3.5. About twice as fast as OpenSCAD on BOSL2 models.
   The direct modeling ideas discussed with the user are in `docs/next-steps.md` §3.7.
+- 2026-11-28: **3MF export on branch `m5-3mf-export`** (home PC). `mesh-io`: `write_3mf` /
+  `read_3mf` on its own small ZIP module (`miniz_oxide`, `crc32fast`, `roxmltree`), slicer files
+  with production-extension parts readable. `mesher`: every traced source records the outermost
+  `color()` (`RenderOutput::source_colors`, `triangle_colors()`), as OpenSCAD's 3MF export does.
+  `scadr -o x.3mf` with OpenSCAD's `Invalid color in 3MF export` warning; app: File → Export 3MF…
+  (Ctrl+Shift+E), opens `.3mf`, exports written atomically; `import("x.3mf")` identical to OpenSCAD
+  (unit ignored, 32-bit coordinates; 2 new geometry cases, **42/60/1**). Our 3MF files were read
+  back by OpenSCAD (lib3mf) with the same triangle counts, including `porta_carte` (48 KB vs
+  216 KB binary STL). Deliberate differences from OpenSCAD (opaque colors, cut faces not green):
+  `docs/openscad-behavior.md` §16.6b. Not yet tried by the user in a slicer.
 
 ## Notes for the next milestones
 

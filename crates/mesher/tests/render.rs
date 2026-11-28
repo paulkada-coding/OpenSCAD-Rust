@@ -51,6 +51,31 @@ fn provenance_maps_triangles_to_primitives() {
 }
 
 #[test]
+fn triangle_colors_follow_the_outermost_color() {
+    // Nothing colored: no per-triangle colors at all.
+    assert!(render("cube(1);").triangle_colors().is_empty());
+
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let out = render(
+        "color(\"red\") color(\"blue\") cube(1);\n\
+         translate([3, 0, 0]) difference() { cube(2); color(\"blue\") translate([1, 1, 1]) cube(2); }\n\
+         for (i = [0, 1]) color([i, 0, 0]) translate([6 + 2 * i, 0, 0]) cube(1);",
+    );
+    let mesh = solid(&out);
+    let colors = out.triangle_colors();
+    assert_eq!(colors.len(), mesh.triangles.len());
+    let count = |c: Option<[f64; 4]>| colors.iter().filter(|&&x| x == c).count();
+    // Outer red wins on the first cube; the loop's second cube is red too.
+    assert_eq!(count(Some(red)), 24);
+    // The faces cut by the blue cube keep its color, the rest is uncolored.
+    assert_eq!(count(Some(blue)), 6);
+    assert_eq!(count(None), 18);
+    // The loop's first cube is black: same code, different color.
+    assert_eq!(count(Some([0.0, 0.0, 0.0, 1.0])), 12);
+}
+
+#[test]
 fn provenance_records_the_chain_of_calls() {
     let code = "module leg(x) translate([x, 0, 0]) cube(1);\n\
                 module table() { leg(0); leg(3); }\n\

@@ -3,7 +3,7 @@
 //! `scadr -o out.csg input.scad` evaluates the program, prints ECHO /
 //! WARNING / ERROR messages on stderr in OpenSCAD's format and writes the
 //! geometry tree in `.csg` form (or writes messages to `.echo`).
-//! `-o out.stl` / `-o out.off` also renders the geometry with the mesher
+//! `-o out.stl` / `-o out.off` / `-o out.3mf` also renders the geometry with the mesher
 //! and writes the mesh, printing OpenSCAD's render summary on stderr.
 //! Behavior and messages are documented in `docs/openscad-behavior.md` §16.
 
@@ -19,7 +19,7 @@ use mesher::{RenderOptions, Shape};
 use scad_eval::{EvalOptions, Evaluator, Level, Message, default_library_paths};
 use scad_syntax::TextRange;
 
-const USAGE: &str = "usage: scadr [-o output.csg|.echo|.param|.stl|.off|-] [--export-format asciistl|binstl|stl|off|csg|echo|param] [-p file.json] [-P set_name] [-L dir]... [-D var=expr]... [--enable=feature]... input.scad";
+const USAGE: &str = "usage: scadr [-o output.csg|.echo|.param|.stl|.off|.3mf|-] [--export-format asciistl|binstl|stl|off|3mf|csg|echo|param] [-p file.json] [-P set_name] [-L dir]... [-D var=expr]... [--enable=feature]... input.scad";
 
 /// Every output suffix / `--export-format` value OpenSCAD accepts.
 const OPENSCAD_FORMATS: &[&str] = &[
@@ -35,6 +35,7 @@ enum ExportFormat {
     Param,
     Stl(StlFormat),
     Off,
+    ThreeMf,
 }
 
 impl ExportFormat {
@@ -50,12 +51,13 @@ impl ExportFormat {
             "stl" | "asciistl" => Self::Stl(StlFormat::Ascii),
             "binstl" => Self::Stl(StlFormat::Binary),
             "off" => Self::Off,
+            "3mf" => Self::ThreeMf,
             _ => return Err(()),
         })
     }
 
     fn is_geometry(self) -> bool {
-        matches!(self, Self::Stl(_) | Self::Off)
+        matches!(self, Self::Stl(_) | Self::Off | Self::ThreeMf)
     }
 }
 
@@ -405,8 +407,8 @@ fn main() -> ExitCode {
             let json = scad_customizer::to_param_json(&title, &extracted.parameters);
             write_bytes(output, json.as_bytes())
         }
-        ExportFormat::Stl(_) | ExportFormat::Off => {
-            return export_geometry(&evaluator, &nodes, output, format);
+        ExportFormat::Stl(_) | ExportFormat::Off | ExportFormat::ThreeMf => {
+            return export_geometry(&evaluator, &nodes, &options.input, output, format);
         }
     };
     if let Err(err) = result {
@@ -423,6 +425,7 @@ fn main() -> ExitCode {
 fn export_geometry(
     evaluator: &Evaluator,
     nodes: &[geometry::csg::Node],
+    input: &Path,
     output: &Path,
     format: ExportFormat,
 ) -> ExitCode {
@@ -458,10 +461,26 @@ fn export_geometry(
             return ExitCode::FAILURE;
         }
     };
+    // OpenSCAD prints the 3MF color warnings before the summary.
+    let colors = if format == ExportFormat::ThreeMf {
+        three_mf_colors(&rendered)
+    } else {
+        Vec::new()
+    };
     eprint!("{}", render_summary(mesh, elapsed));
     let mut bytes = Vec::new();
     let encoded = match format {
         ExportFormat::Stl(stl) => mesh_io::write_stl(mesh, &mut bytes, stl),
+        ExportFormat::ThreeMf => {
+            let name = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned());
+            let options = mesh_io::ThreeMfOptions {
+                title: name(input.file_name()),
+                creation_date: Some(mesh_io::threemf::creation_date(std::time::SystemTime::now())),
+                object_name: name(input.file_stem()).unwrap_or_else(|| "Model".into()),
+                ..Default::default()
+            };
+            mesh_io::write_3mf(mesh, &colors, &options, &mut bytes)
+        }
         _ => mesh_io::write_off(mesh, &mut bytes),
     };
     if let Err(err) = encoded
@@ -474,6 +493,27 @@ fn export_geometry(
     ExitCode::SUCCESS
 }
 
+/// Per-triangle 3MF colors (empty when nothing is colored). Like OpenSCAD,
+/// an invalid color (a channel outside 0..=1, an unparsable name) is
+/// written black, with one `Invalid color in 3MF export` warning for each
+/// distinct invalid color.
+fn three_mf_colors(rendered: &mesher::RenderOutput) -> Vec<Option<mesh_io::Rgb8>> {
+    let mut warned = std::collections::HashSet::new();
+    rendered
+        .triangle_colors()
+        .into_iter()
+        .map(|color| {
+            color.map(|rgba| {
+                mesh_io::rgb8(rgba).unwrap_or_else(|| {
+                    if warned.insert(rgba.map(f64::to_bits)) {
+                        eprintln!("WARNING: Invalid color in 3MF export");
+                    }
+                    [0, 0, 0]
+                })
+            })
+        })
+        .collect()
+}
 /// The summary OpenSCAD prints after rendering a 3D object through the
 /// Manifold backend (the cache lines are omitted: we have no cache yet).
 fn render_summary(mesh: &Mesh, elapsed: Duration) -> String {
@@ -621,10 +661,11 @@ mod tests {
             f("a.stl", Some("STL")).unwrap_err(),
             "Unknown --export-format option 'STL'.  Use -h to list available options."
         );
+        assert_eq!(f("a.3MF", None), Ok(ExportFormat::ThreeMf));
         assert!(
-            f("a.3mf", None)
+            f("a.wrl", None)
                 .unwrap_err()
-                .starts_with("ERROR: export format '3mf'")
+                .starts_with("ERROR: export format 'wrl'")
         );
     }
 

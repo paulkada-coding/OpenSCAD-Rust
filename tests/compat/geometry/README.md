@@ -20,7 +20,7 @@ Expected files are checked into the repository: for normal runs **OpenSCAD is no
 ```
 tests/compat/geometry/
   cases/<topic>_<name>.scad       one case per file (only top-level .scad files)
-  cases/data/                     octahedron.stl (for import), heights.dat (for surface)
+  cases/data/                     octahedron.stl, openscad_export.3mf, inch_transform.3mf (for import), heights.dat (for surface)
   expected/<name>.json            metrics, log, and exit code recorded from OpenSCAD
 ```
 

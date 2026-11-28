@@ -15,8 +15,7 @@ use eframe::{egui, egui_wgpu};
 use render::{HeadlessGpu, OrbitCamera, Scene};
 
 const APP_TITLE: &str = "OpenSCAD Rust (prototype)";
-const USAGE: &str =
-    "usage: app [file.scad|file.stl] | app --render-png <input.stl> <output.png> [WIDTHxHEIGHT]";
+const USAGE: &str = "usage: app [file.scad|file.stl|file.3mf] | app --render-png <input.stl> <output.png> [WIDTHxHEIGHT]";
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(

@@ -99,6 +99,10 @@ pub struct RenderOutput {
     /// produced each one (e.g. a module call, a `translate()` inside it,
     /// then the primitive), outermost first, ending with the source itself.
     pub source_paths: Vec<Vec<SourceRef>>,
+    /// Parallel to `sources`: the RGBA of the outermost `color()` around
+    /// each one, as written in the code (channels outside 0..=1, or -1 for
+    /// an unparsable color, are kept), or `None` when uncolored.
+    pub source_colors: Vec<Option<[f64; 4]>>,
     /// OpenSCAD-style warnings raised while meshing (without the
     /// `WARNING:` prefix).
     pub warnings: Vec<String>,
@@ -108,6 +112,26 @@ pub struct RenderOutput {
     /// All messages (warnings and OpenSCAD `ERROR:`s that do not stop the
     /// render), in order, with their source nodes.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl RenderOutput {
+    /// For each triangle of `shape` (when solid), the color of the
+    /// outermost `color()` around the code that made it (see
+    /// [`RenderOutput::source_colors`]); empty when no triangle is colored.
+    /// Faces cut by an uncolored operand of `difference()` stay uncolored
+    /// (OpenSCAD gives them its green "cut face" color).
+    pub fn triangle_colors(&self) -> Vec<Option<[f64; 4]>> {
+        let colors: Vec<Option<[f64; 4]>> = self
+            .triangle_sources
+            .iter()
+            .map(|&s| self.source_colors.get(s as usize).copied().flatten())
+            .collect();
+        if colors.iter().all(Option::is_none) {
+            Vec::new()
+        } else {
+            colors
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -193,6 +217,7 @@ fn render_inner(
     }
     out.sources = std::mem::take(&mut ev.sources);
     out.source_paths = std::mem::take(&mut ev.source_paths);
+    out.source_colors = std::mem::take(&mut ev.source_colors);
     (out.warnings, out.warning_sources) = ev
         .diagnostics
         .iter()
