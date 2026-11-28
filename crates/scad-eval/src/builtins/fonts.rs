@@ -91,12 +91,70 @@ impl<'a> BoundArgs<'a> {
             }
         }
     }
+    fn opt_value(&self, param: &str) -> Option<&'a Value> {
+        self.bound
+            .iter()
+            .find(|(n, _)| *n == param)
+            .map(|(_, v)| *v)
+            .filter(|v| !v.is_undef())
+    }
 }
 
-/// Evaluates `fontmetrics([size[, font]])`.
+/// Resolves `size` and `em` identically across `text()`, `textmetrics()`,
+/// and `fontmetrics()`: `em` converts via `em * 0.72`, overrides `size`
+/// (with OpenSCAD's warning when both are non-undef), and defaults invalid
+/// `em` values to `0.0`.
+pub(crate) fn resolve_text_size(
+    ev: &mut Evaluator,
+    fn_name: &str,
+    size_val: Option<&Value>,
+    em_val: Option<&Value>,
+    span: Span,
+) -> f64 {
+    let parse_num = |ev: &mut Evaluator, param: &str, v: &Value, invalid_default: f64| match v {
+        Value::Number(n) if n.is_finite() => *n,
+        Value::Number(_) => invalid_default,
+        other => {
+            ev.warning(
+                format!(
+                    "{fn_name}(..., {param}={}) Invalid type: expected number, found {}",
+                    other.to_repr(),
+                    other.type_name()
+                ),
+                span,
+            );
+            invalid_default
+        }
+    };
+    let size_set = size_val.filter(|v| !v.is_undef());
+    let em_set = em_val.filter(|v| !v.is_undef());
+    if let Some(em_v) = em_set {
+        if size_set.is_some() {
+            ev.message_with_continuation(
+                crate::message::Level::Warning,
+                format!("{fn_name}: \"size\" ignored when \"em\" is set"),
+                None,
+                None,
+            );
+        }
+        return parse_num(ev, "em", em_v, 0.0) * 0.72;
+    }
+    match size_set {
+        Some(v) => parse_num(ev, "size", v, 10.0),
+        None => 10.0,
+    }
+}
+
+/// Evaluates `fontmetrics([size[, font[, em]]])`.
 pub fn fontmetrics(ev: &mut Evaluator, args: &Arguments, span: Span) -> Value {
-    let bound = BoundArgs::new(args, &["size", "font"]);
-    let size = bound.number(ev, "fontmetrics", "size", 10.0, span);
+    let bound = BoundArgs::new(args, &["size", "font", "em"]);
+    let size = resolve_text_size(
+        ev,
+        "fontmetrics",
+        bound.opt_value("size"),
+        bound.opt_value("em"),
+        span,
+    );
     let font_spec = bound.string(ev, "fontmetrics", "font", "", span);
 
     let Some(m) = measure_font(size, &font_spec) else {
@@ -129,7 +187,7 @@ pub fn fontmetrics(ev: &mut Evaluator, args: &Arguments, span: Span) -> Value {
     ])
 }
 
-/// Evaluates `textmetrics(text[, size, font, halign, valign, spacing, direction, language, script])`.
+/// Evaluates `textmetrics(text[, size, font, halign, valign, spacing, direction, language, script, em])`.
 pub fn textmetrics(ev: &mut Evaluator, args: &Arguments, span: Span) -> Value {
     let bound = BoundArgs::new(
         args,
@@ -143,10 +201,17 @@ pub fn textmetrics(ev: &mut Evaluator, args: &Arguments, span: Span) -> Value {
             "direction",
             "language",
             "script",
+            "em",
         ],
     );
     let text = bound.string(ev, "textmetrics", "text", "", span);
-    let size = bound.number(ev, "textmetrics", "size", 10.0, span);
+    let size = resolve_text_size(
+        ev,
+        "textmetrics",
+        bound.opt_value("size"),
+        bound.opt_value("em"),
+        span,
+    );
     let font = bound.string(ev, "textmetrics", "font", "", span);
     let halign = bound.string(ev, "textmetrics", "halign", "default", span);
     let valign = bound.string(ev, "textmetrics", "valign", "default", span);

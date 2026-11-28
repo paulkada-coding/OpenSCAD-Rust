@@ -95,6 +95,7 @@ fn signature(name: &str) -> Option<(&'static [&'static str], &'static [&'static 
                 "direction",
                 "language",
                 "script",
+                "em",
             ],
         ),
         "import" => (
@@ -686,7 +687,8 @@ pub fn instantiate(
                     String::new()
                 }
             };
-            let size = p.number("size").unwrap_or(10.0);
+            let size =
+                super::fonts::resolve_text_size(ev, "text", p.get("size"), p.get("em"), span);
             let spacing = p.number("spacing").unwrap_or(1.0);
             let font = p
                 .get("font")

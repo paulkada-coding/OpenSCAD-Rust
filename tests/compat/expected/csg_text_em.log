@@ -1,0 +1,8 @@
+WARNING: text: "size" ignored when "em" is set
+WARNING: text(..., em="bad") Invalid type: expected number, found string in file csg_text_em.scad, line 4
+ECHO: { position = [0.820224, 0]; size = [5.42362, 6.87974]; ascent = 6.87974; descent = 0; offset = [0, 0]; advance = [6.66994, 0]; }
+WARNING: textmetrics: "size" ignored when "em" is set
+ECHO: { position = [1.64045, 0]; size = [9.77818, 13.7595]; ascent = 13.7595; descent = 0; offset = [0, 0]; advance = [12.2168, 0]; }
+ECHO: { nominal = { ascent = 9.05278; descent = -2.11918; }; max = { ascent = 9.79985; descent = -3.03221; }; interline = 11.499; font = { family = "Liberation Sans"; style = "Regular"; }; }
+WARNING: fontmetrics: "size" ignored when "em" is set
+ECHO: { nominal = { ascent = 18.1056; descent = -4.23835; }; max = { ascent = 19.5997; descent = -6.06442; }; interline = 22.9981; font = { family = "Liberation Sans"; style = "Regular"; }; }
