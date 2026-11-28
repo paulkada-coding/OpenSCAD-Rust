@@ -1,5 +1,6 @@
 [package]
 name = "app"
+description = "Native OpenSCAD desktop application (3D viewer, editor, Customizer, STL/3MF export)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +21,9 @@ scad-eval = { version = "0.1.0", path = "../scad-eval" }
 scad-syntax = { version = "0.1.0", path = "../scad-syntax" }
 serde = { version = "1.0.229", features = ["derive"] }
 viewer = { version = "0.1.0", path = "../viewer" }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
 
 [lints]
 workspace = true

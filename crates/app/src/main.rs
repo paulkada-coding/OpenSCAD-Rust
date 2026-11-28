@@ -9,12 +9,13 @@ mod settings;
 mod worker;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow, bail};
 use eframe::{egui, egui_wgpu};
 use render::{HeadlessGpu, OrbitCamera, Scene};
 
-const APP_TITLE: &str = "OpenSCAD Rust (prototype)";
+pub const APP_NAME: &str = "OpenSCAD-Rust";
 const USAGE: &str = "usage: app [file.scad|file.stl|file.3mf] | app --render-png <input.stl> <output.png> [WIDTHxHEIGHT]";
 
 fn main() -> anyhow::Result<()> {
@@ -45,14 +46,19 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn run_gui(initial: Option<PathBuf>) -> anyhow::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(APP_NAME)
+        // Folder name for saved settings and window state.
+        .with_app_id("openscad-rust")
+        .with_inner_size([1400.0, 900.0])
+        .with_min_inner_size([640.0, 400.0])
+        .with_drag_and_drop(true);
+    match eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        Ok(icon) => viewport = viewport.with_icon(Arc::new(icon)),
+        Err(err) => log::warn!("Cannot decode application icon: {err}"),
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(APP_TITLE)
-            // Folder name for saved settings and window state.
-            .with_app_id("openscad-rust")
-            .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([640.0, 400.0])
-            .with_drag_and_drop(true),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: egui_wgpu::WgpuConfiguration {
             wgpu_setup: egui_wgpu::WgpuSetupCreateNew {
@@ -66,7 +72,7 @@ fn run_gui(initial: Option<PathBuf>) -> anyhow::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        APP_TITLE,
+        APP_NAME,
         options,
         Box::new(move |cc| Ok(Box::new(app::ViewerApp::new(cc, initial)?))),
     )
