@@ -17,24 +17,25 @@ use skrifa::raw::TableProvider;
 use skrifa::string::StringId;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-const LIBERATION_REGULAR: &[u8] =
-    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-Regular.ttf");
-const LIBERATION_BOLD: &[u8] =
-    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-Bold.ttf");
-const LIBERATION_ITALIC: &[u8] =
-    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-Italic.ttf");
-const LIBERATION_BOLD_ITALIC: &[u8] =
-    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-BoldItalic.ttf");
+const LIBERATION_FONTS: &[&[u8]] = &[
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-Regular.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-Bold.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-Italic.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSans-BoldItalic.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationMono-Regular.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationMono-Bold.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationMono-Italic.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationMono-BoldItalic.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSerif-Regular.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSerif-Bold.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSerif-Italic.ttf"),
+    include_bytes!("../fonts/Liberation-2.00.1/ttf/LiberationSerif-BoldItalic.ttf"),
+];
 
-/// Shared font database with bundled Liberation Sans (SIL OFL 1.1) and system fallback fonts.
+/// Shared font database with bundled Liberation 2.00.1 (SIL OFL 1.1) and system fallback fonts.
 static FONT_DB: LazyLock<fontdb::Database> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
-    for data in [
-        LIBERATION_REGULAR,
-        LIBERATION_BOLD,
-        LIBERATION_ITALIC,
-        LIBERATION_BOLD_ITALIC,
-    ] {
+    for data in LIBERATION_FONTS {
         db.load_font_data(data.to_vec());
     }
     db.load_system_fonts();
