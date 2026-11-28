@@ -247,8 +247,13 @@ previous line. They must work perfectly.
   remaining one includes `MCAD/units.scad`, found by OpenSCAD in its own installation folder.
   Product decision pending: bundle MCAD (LGPL-2.1) with the app, or tell the user to install it.
 - Performance: BOSL2 models 0.15–0.30 s versus 0.47–0.63 s for OpenSCAD (CSG and STL export).
-- Next: geometry comparison on BOSL2's examples and the documentation examples (the `// Example`
-  blocks in its `.scad` files), a corpus of real user models with libraries. Brief below (§3.5a).
+- Geometry of BOSL2's documentation examples (2026-11-28, brief §3.5a, report
+  `docs/m6-bosl2-geometry-review.md`): `compat-runner --scadexamples <LIBRARY>`; 2,597 examples
+  compared, **94.3% exact or equivalent** (from 89.5%), 149 failing. BOSL2 regression tests on
+  the current clone: 1021/1025.
+- Next: triage the 149 remaining example failures into causes with minimal reproductions
+  (`vnf`, `rounding`, `shapes3d`, `skin`, `beziers` first; OpenSCAD's quad split rule), then a
+  corpus of real user models with libraries.
 
 ### 3.5a Brief (2026-11-28): geometry of BOSL2's documentation examples
 

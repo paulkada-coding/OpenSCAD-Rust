@@ -149,10 +149,14 @@ pub fn convex_face(face: &[DVec3]) -> Option<Vec<[usize; 3]>> {
     if pts.len() == 4 {
         let d02 = face[0].distance_squared(face[2]);
         let d13 = face[1].distance_squared(face[3]);
-        if d02 < d13 {
+        // Diagonals equal up to rounding (a rectangle, e.g. a rotated
+        // cube's face) keep the sweep's split, as before: comparing them
+        // exactly would pick a side from the last bits.
+        let tie = (d02 - d13).abs() <= 1e-9 * d02.max(d13);
+        if !tie && d02 < d13 {
             return Some(vec![[0, 1, 2], [0, 2, 3]]);
         }
-        if d13 < d02 {
+        if !tie && d13 < d02 {
             return Some(vec![[1, 2, 3], [1, 3, 0]]);
         }
     }

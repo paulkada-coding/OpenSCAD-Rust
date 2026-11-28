@@ -289,6 +289,17 @@ Principles:
   underlines (warnings orange, errors red), lists above the code and shows in the line numbers,
   only while the text is the evaluated one. Parse errors stay the editor's own. Unit tests in
   `worker.rs` and `editor.rs`; text suite still 236/236. Not yet looked at in the window.
+- 2026-11-28: **geometry of BOSL2's documentation examples on branch `m6-bosl2-geometry`**
+  (delegated to Gemini 4 Hydrogen via `agy`, which stopped on its quota; reviewed and finished by
+  Claude). `compat-runner --scadexamples <LIBRARY>` extracts the `// Example` blocks (2D ones
+  wrapped in `linear_extrude`) and compares them with OpenSCAD: 2,597 examples, **89.5% → 94.3%**
+  exact or equivalent, message differences 177 → 2. Fixes in `mesher` (`linear_extrude` edge
+  budget, `difference()` conversion, orientation repair, quad diagonal with a tie tolerance added
+  by Claude, Delaunay refinement of convex faces, partial `rotate_extrude` at x <= 0),
+  `geometry::trig` (shared degree trigonometry), `text(em)`, Liberation Mono/Serif. Text 238/238,
+  params 17/17, geometry 51/60/1, BOSL2 tests 1021/1025 (current clone), MCAD unchanged. Details
+  and open points in `docs/m6-bosl2-geometry-review.md`. Libraries on this PC:
+  `C:\Software\OpenSCAD-libraries\{BOSL2,MCAD}`.
 
 ## Notes for the next milestones
 
