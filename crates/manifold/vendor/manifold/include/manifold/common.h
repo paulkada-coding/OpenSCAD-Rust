@@ -76,6 +76,23 @@ constexpr double kTwoPi = 6.28318530717958647692528676655900576;
 constexpr double kHalfPi = 1.57079632679489661923132169163975144;
 
 /**
+ * The default relative precision of a Manifold made from MeshGL or built by a
+ * factory such as Cube() or LevelSet(): float epsilon. A Manifold's epsilon is
+ * its relative precision times its bounding box scale.
+ *
+ * Manifold::WithPrecision() with 0, a negative value, NaN or infinity gives
+ * this default, even for a Manifold made from MeshGL64.
+ */
+constexpr double kDefaultRelativePrecision =
+    std::numeric_limits<float>::epsilon();
+
+/**
+ * The smallest relative precision allowed, and the default for a Manifold made
+ * from MeshGL64. Pass it to request the finest precision.
+ */
+constexpr double kMinRelativePrecision = 1e-12;
+
+/**
  * Convert degrees to radians.
  *
  * @param a Angle in degrees.
@@ -136,7 +153,10 @@ inline double sind(double x) {
  *
  * @param x Angle in degrees.
  */
-inline double cosd(double x) { return sind(x + 90.0); }
+inline double cosd(double x) {
+  if (!la::isfinite(x)) return NAN;
+  return sind(90.0 - std::fmod(std::fabs(x), 360.0));
+}
 /** @} */
 
 /** @addtogroup Structs
@@ -161,24 +181,16 @@ using SimplePolygon = std::vector<vec2>;
 using Polygons = std::vector<SimplePolygon>;
 
 /**
- * @brief Defines which edges to sharpen and how much for the Manifold.Smooth()
- * constructor.
- */
-struct Smoothness {
-  /// The halfedge index = 3 * tri + i, referring to Mesh.triVerts[tri][i].
-  size_t halfedge;
-  /// A value between 0 and 1, where 0 is sharp and 1 is the default and the
-  /// curvature is interpolated between these values. The two paired halfedges
-  /// can have different values while maintaining C-1 continuity (except for 0).
-  double smoothness;
-};
-
-/**
  * @brief Result of a ray cast query against a Manifold.
  */
 struct RayHit {
-  /// The triangle index that was hit.
-  uint64_t faceID = 0;
+  /// The originalID of the input mesh the hit triangle came from, as in
+  /// MeshGL::runOriginalID. It is 0 if that mesh was not tracked, e.g. a
+  /// primitive that never went through AsOriginal().
+  uint32_t originalID = 0;
+  /// The faceID the hit triangle got from its input mesh, as in
+  /// MeshGL::faceID. It is 0 if that mesh had no faceID.
+  uint32_t faceID = 0;
   /// The parametric distance along the ray segment in the closed interval
   /// [0, 1], where 0 is the origin and 1 is the endpoint. Hits exactly at
   /// the origin or endpoint are included.
@@ -187,38 +199,47 @@ struct RayHit {
   vec3 position = vec3(0.0);
   /// The geometric face normal at the hit.
   vec3 normal = vec3(0.0);
+  /// +1 if the ray enters the solid here, -1 if it exits. Summing these
+  /// along the ray gives the change in winding number from origin to
+  /// endpoint. Prefer this over the sign of dot(normal, direction), which
+  /// can disagree with the mesh's internal crossing in degenerate cases.
+  /// A ray grazing a vertex or edge can return a +1/-1 pair at the same
+  /// distance. Such ties are returned in a deterministic order.
+  int crossing = 0;
 };
 
 /**
  * @brief Observe and control a long-running Manifold evaluation.
  *
  * Attach to a Manifold via Manifold::WithContext(ctx); the next *eager* op
- * invoked on the result (Status, Refine / RefineToLength / RefineToTolerance,
- * Hull, MinkowskiSum / MinkowskiDifference) snapshots the ctx and reports
- * progress and observes cancellation through it. Safe to read/write from any
- * thread.
+ * invoked on the result (Status, WithPrecision, GetPrecision, Refine /
+ * RefineToLength / RefineToTolerance, Hull, MinkowskiSum /
+ * MinkowskiDifference) snapshots the ctx and reports progress and observes
+ * cancellation through it. Safe to read/write from any thread.
  *
  * Copyable and movable: copies share the same underlying state via a
  * shared_ptr, so one thread can evaluate while another holds a copy and
  * observes Progress() or calls Cancel(). Use a separate context per
  * evaluation; passing the same context (or a copy of it) to two concurrent
- * eager ops produces meaningless progress values because both calls reset
- * and mutate the same counters.
+ * eager ops produces meaningless progress values because both calls can
+ * reset and mutate the same counters.
  *
  * Cancellation is permanent for a Manifold: once requested and detected,
  * the Manifold's status becomes Error::Cancelled and stays Cancelled. To
  * retry, construct a new Manifold. A context, however, is reusable: each
- * evaluation through it resets the progress counters, but it does NOT
- * clear the cancel flag -- once Cancel() has been called on a context,
- * every subsequent evaluation with that context (or any copy of it) will
- * short-circuit to Error::Cancelled. Construct a fresh context to make a
- * new evaluation cancellable independently.
+ * evaluation of Booleans through it, and each FromMeshGL or LevelSet call on
+ * it, resets the progress counters. Any other call that evaluates no
+ * Booleans, such as a query on an evaluated Manifold, leaves them as they
+ * are. Reuse does NOT clear the cancel flag -- once Cancel() has been called
+ * on a context, every subsequent evaluation with that context (or any copy of
+ * it) will short-circuit to Error::Cancelled. Construct a fresh context to
+ * make a new evaluation cancellable independently.
  *
- * Cancellation granularity varies by op: Boolean trees check per
- * sub-boolean (so a single very large boolean may run to completion
- * before the next check); Hull checks at the boundaries of its main
- * phases (post-buildMesh and post-SortGeometry); Minkowski checks per
- * face of the first input and per internal BatchBoolean batch.
+ * Cancellation granularity varies by op: Boolean trees check between
+ * sub-booleans and between the phases inside each one; Hull checks at the
+ * boundaries of its main phases (post-buildMesh and post-SortGeometry);
+ * Minkowski checks per face of the first input and per internal BatchBoolean
+ * batch.
  *
  * Example: cancel a long-running BatchBoolean from an observer thread.
  * @code
@@ -260,11 +281,11 @@ class ExecutionContext {
   void Cancel();
   /// Has cancellation been requested?
   bool Cancelled() const;
-  /// Normalized progress in [0, 1]. Monotonically increases during
-  /// evaluation. Returns 1.0 when no work has been scheduled (interpreted
-  /// as trivially complete -- e.g. a single-leaf manifold has nothing to
-  /// evaluate, and `Progress()` called before any `Status(ctx)` reflects
-  /// the same "no pending work" state).
+  /// Normalized progress in [0, 1] of the last evaluation through this
+  /// context. Monotonically increases during evaluation. Returns 1.0 before
+  /// any evaluation (no work scheduled reads as trivially complete). A call
+  /// that evaluates no Booleans, such as a query on an evaluated Manifold,
+  /// leaves it as it was, except FromMeshGL and LevelSet below.
   double Progress() const;
 
   /// Eager ctx-aware `Manifold(MeshGL)`. The heavy ingest steps check
@@ -272,18 +293,11 @@ class ExecutionContext {
   /// Cancel() before this call wins over empty/malformed input;
   /// validation errors win over a Cancel() that races in after that.
   /// Concurrent calls on the same ctx produce undefined progress
-  /// values; the returned Manifolds remain valid.
+  /// values; the returned Manifolds remain valid. The result has the
+  /// default relative precision of `Manifold(MeshGL)` or
+  /// `Manifold(MeshGL64)`. Use `Manifold::WithPrecision` to change it.
   Manifold FromMeshGL(const MeshGL& mesh);
   Manifold FromMeshGL(const MeshGL64& mesh);
-
-  /// Eager ctx-aware `Manifold::Smooth(MeshGL[64])`. The ingest phases
-  /// plus the tangent-creation phases check cancel and credit
-  /// `Progress()` between phases. Same cancel-vs-validation precedence
-  /// as `FromMeshGL`.
-  Manifold Smooth(const MeshGL& mesh,
-                  const std::vector<Smoothness>& sharpenedEdges = {});
-  Manifold Smooth(const MeshGL64& mesh,
-                  const std::vector<Smoothness>& sharpenedEdges = {});
 
   /// Eager ctx-aware `Manifold::LevelSet`. The voxel-sampling and
   /// mesh-extraction phases check cancel and credit `Progress()` between
@@ -306,7 +320,7 @@ struct Box {
   vec3 max = vec3(-std::numeric_limits<double>::infinity());
 
   /**
-   * Default constructor is an infinite box that contains all space.
+   * Default constructor is an empty box, the bounding box of no points.
    */
   constexpr Box() {}
 
@@ -618,8 +632,10 @@ struct Rect {
    */
   constexpr Rect Transform(const mat2x3& m) const {
     Rect rect;
-    rect.min = m * vec3(min, 1);
-    rect.max = m * vec3(max, 1);
+    vec2 minT = m * vec3(min, 1);
+    vec2 maxT = m * vec3(max, 1);
+    rect.min = la::min(minT, maxT);
+    rect.max = la::max(minT, maxT);
     return rect;
   }
   ///@}
@@ -631,26 +647,66 @@ struct Rect {
  */
 enum class OpType : char { Add, Subtract, Intersect };
 
-constexpr int DEFAULT_SEGMENTS = 0;
-constexpr double DEFAULT_ANGLE = 10.0;
-constexpr double DEFAULT_LENGTH = 1.0;
+// Adapted from Clipper2 docs:
+// http://www.angusj.com/clipper2/Docs/Units/Clipper/Types/JoinType.htm
+// (Copyright © 2010-2023 Angus Johnson)
 /**
- * @brief These static properties control how circular shapes are quantized by
- * default on construction.
- *
- * If circularSegments is specified, it takes
- * precedence. If it is zero, then instead the minimum is used of the segments
- * calculated based on edge length and angle, rounded up to the nearest
- * multiple of four. To get numbers not divisible by four, circularSegments
- * must be specified.
+ * Specifies the treatment of path/contour joins (corners) when offseting
+ * CrossSections. See the [Clipper2
+ * doc](http://www.angusj.com/clipper2/Docs/Units/Clipper/Types/JoinType.htm)
+ * for illustrations.
  */
-class Quality {
- public:
-  static void SetMinCircularAngle(double angle);
-  static void SetMinCircularEdgeLength(double length);
-  static void SetCircularSegments(int number);
-  static int GetCircularSegments(double radius);
-  static void ResetToDefaults();
+enum class JoinType {
+  Square, /*!< Squaring is applied uniformly at all joins where the internal
+            join angle is less that 90 degrees. The squared edge will be at
+            exactly the offset distance from the join vertex. */
+  Round,  /*!< Rounding is applied to all joins that have convex external
+           angles, and it maintains the exact offset distance from the join
+           vertex. */
+  Miter,  /*!< There's a necessary limit to mitered joins (to avoid narrow
+           angled joins producing excessively long and narrow
+           [spikes](http://www.angusj.com/clipper2/Docs/Units/Clipper.Offset/Classes/ClipperOffset/Properties/MiterLimit.htm)).
+           So where mitered joins would exceed a given maximum miter distance
+           (relative to the offset distance), these are 'squared' instead. */
+  Bevel   /*!< Bevelled joins are similar to 'squared' joins except that
+           squaring won't occur at a fixed distance. While bevelled joins may
+           not be as pretty as squared joins, bevelling is much easier (ie
+           faster) than squaring. And perhaps this is why bevelling rather
+           than squaring is preferred in numerous graphics display formats
+           (including
+           [SVG](https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute/stroke-linejoin)
+           and
+           [PDF](https://helpx.adobe.com/indesign/using/applying-line-stroke-settings.html)
+           document formats). */
+};
+
+/**
+ * @brief Controls how circular shapes are quantized on construction. Pass one
+ * to CrossSection::Circle(), CrossSection::Offset(), Manifold::Cylinder(),
+ * Manifold::Sphere(), and Manifold::Revolve().
+ *
+ * If segments is greater than two (for a Sphere, positive), it takes
+ * precedence. Otherwise the minimum is used of the segments calculated based on
+ * edge length and angle, rounded up to the nearest multiple of four. To get
+ * numbers not divisible by four, segments must be specified.
+ */
+struct CircularQuality {
+  /// Number of segments in a full 360-degree circle. Pass `{n}` to set just
+  /// this. Partial revolves use the matching fraction of it, rounded up,
+  /// ignoring an excess of one unit in the last place so floating-point error
+  /// cannot add a division (see ForDivisions()). A Sphere rounds it up to a
+  /// multiple of four. Values below 3 apply no constraint, except that Sphere
+  /// takes any positive count.
+  int segments = 0;
+  /// Minimum angle in degrees between consecutive segments. The angle
+  /// increases if the segments hit the minimum edge length.
+  double minAngle = 10.0;
+  /// Minimum length of segments. The length increases if the segments hit
+  /// the minimum angle.
+  double minEdgeLength = 1.0;
+
+  int SegmentsFor(double radius) const;
+  static CircularQuality ForDivisions(int divisions, double degrees);
 };
 /** @} */
 
@@ -670,15 +726,16 @@ struct ExecutionParams {
   /// Perform 3D mesh self-intersection test on intermediate boolean results to
   /// test for ϵ-validity. For debug purposes only.
   bool selfIntersectionChecks = false;
+  /// Check that each Boolean does not produce any degenerate triangles. For
+  /// debug purposes only. Only valid for inputs that also don't contain
+  /// degenerate triangles.
+  bool verifyNoDegenerates = false;
   /// If processOverlaps is false, a geometric check will be performed to assert
   /// all triangles are CCW.
   bool processOverlaps = true;
   /// Suppresses printed errors regarding CW triangles. Has no effect if
   /// processOverlaps is true.
   bool suppressErrors = false;
-  /// Deprecated! This value no longer has any effect, as cleanup now only
-  /// occurs on intersected triangles.
-  bool cleanupTriangles = true;
   /// Verbose level:
   /// - 0 for no verbose output
   /// - 1 for Boolean debug dumps on failures and invalid intermediate meshes.
@@ -695,11 +752,6 @@ inline std::ostream& operator<<(std::ostream& stream, const Box& box) {
 
 inline std::ostream& operator<<(std::ostream& stream, const Rect& box) {
   return stream << "min: " << box.min << ", " << "max: " << box.max;
-}
-
-inline std::ostream& operator<<(std::ostream& stream, const Smoothness& s) {
-  return stream << "halfedge: " << s.halfedge << ", "
-                << "smoothness: " << s.smoothness;
 }
 
 /**

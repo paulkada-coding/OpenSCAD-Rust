@@ -1,6 +1,6 @@
 //! Safe wrapper around the [Manifold](https://github.com/elalish/manifold)
-//! CSG kernel (v3.5.4, Apache-2.0): 3D booleans on [`Manifold`] solids and
-//! 2D booleans/offsets on [`CrossSection`] (Clipper2 based).
+//! CSG kernel (v4.0.0, Apache-2.0): 3D booleans on [`Manifold`] solids and
+//! 2D booleans/offsets on [`CrossSection`].
 //!
 //! The C++ library is vendored and statically linked (see `build.rs`). All
 //! values are `f64`; meshes convert to and from [`geometry::Mesh`].
@@ -10,8 +10,7 @@
 //!   [`Error`]. Booleans and transforms are lazy (like Manifold itself):
 //!   they never fail, an invalid operand propagates its status, and
 //!   [`Manifold::status`] reports it.
-//! - A C++ exception inside the kernel (out of memory, or Clipper2's range
-//!   error for 2D coordinates beyond about ±4.6e10) never unwinds through
+//! - A C++ exception inside the kernel (e.g. out of memory) never unwinds through
 //!   FFI: the shim catches it and the wrapper turns it into a Rust panic
 //!   carrying the C++ message, which callers may `catch_unwind`.
 //!

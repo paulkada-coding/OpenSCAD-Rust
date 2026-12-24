@@ -704,7 +704,8 @@ impl<'a> Evaluator<'a> {
         };
         for s in solids {
             self.check_cancel()?;
-            acc = if is_convex(&acc) && is_convex(&s) {
+            let (acc_convex, s_convex) = (is_convex(&acc), is_convex(&s));
+            acc = if acc_convex && s_convex {
                 // Convex operands: the hull of all pairwise vertex sums.
                 let (a, b) = (acc.to_mesh().vertices, s.to_mesh().vertices);
                 let sums: Vec<DVec3> = a
@@ -712,6 +713,10 @@ impl<'a> Evaluator<'a> {
                     .flat_map(|p| b.iter().map(move |q| *p + *q))
                     .collect();
                 strict_hull(&sums)
+            } else if s_convex {
+                self.sweep_convex(&acc, &s)?
+            } else if acc_convex {
+                self.sweep_convex(&s, &acc)?
             } else {
                 acc.minkowski_sum(&s)
             };
@@ -720,6 +725,45 @@ impl<'a> Evaluator<'a> {
             Geom::Solid(m) => Geom::Solid(self.tag(m, source)),
             g => g,
         })
+    }
+
+    /// Minkowski sum of any solid and a convex one: the solid, moved to a
+    /// point of `convex`, united with the hull of `convex` swept over each of
+    /// its triangles.
+    ///
+    /// `Manifold::minkowski_sum` gives the same solid, but in Manifold 4.0.0
+    /// it takes 20 to 80 times longer when `convex` has flat faces of more
+    /// than three corners, like OpenSCAD's spheres and cylinders.
+    fn sweep_convex(&self, solid: &Manifold, convex: &Manifold) -> Result<Manifold> {
+        /// Hulls united at a time: bounds the memory used, and the time
+        /// before a cancellation is noticed.
+        const BATCH: usize = 1000;
+        let (mesh, corners) = (solid.to_mesh(), convex.to_mesh().vertices);
+        let Some(&corner) = corners.first() else {
+            return Ok(solid.clone());
+        };
+        let mut parts = vec![solid.translate(corner)];
+        for triangles in mesh.triangles.chunks(BATCH) {
+            self.check_cancel()?;
+            let hulls: Vec<Manifold> = triangles
+                .iter()
+                .map(|t| {
+                    let points: Vec<DVec3> = t
+                        .iter()
+                        .flat_map(|&i| {
+                            let v = mesh.vertices[i as usize];
+                            corners.iter().map(move |c| v + *c)
+                        })
+                        .collect();
+                    Manifold::hull_of_points(&points)
+                })
+                .collect();
+            let batch = Manifold::batch_union(&hulls);
+            batch.status().ok(); // evaluates the union
+            parts.push(batch);
+        }
+        self.check_cancel()?;
+        Ok(Manifold::batch_union(&parts).as_original())
     }
 
     fn resize(&mut self, g: Geom, size: DVec3, auto: [bool; 3]) -> Geom {

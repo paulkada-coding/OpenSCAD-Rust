@@ -736,15 +736,10 @@ fn send_and_sync() {
 }
 
 #[test]
-fn cxx_exceptions_become_panics() {
-    // Clipper2 rejects coordinates it cannot scale to 64-bit integers.
+fn huge_cross_sections_are_exact() {
+    // Up to Manifold 3.5 this threw in Clipper2, which could not scale the
+    // coordinates to 64-bit integers.
     let huge = square(0.0, 0.0, 1e15, 1e15);
-    let result = std::panic::catch_unwind(|| {
-        CrossSection::from_polygons(&[huge], FillRule::Positive).area()
-    });
-    let err = result.expect_err("expected a panic");
-    let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.contains("C++ exception"), "{msg}");
-    // The library keeps working afterwards.
-    assert_close(CrossSection::square(DVec2::ONE, false).area(), 1.0, EPS);
+    let area = CrossSection::from_polygons(&[huge], FillRule::Positive).area();
+    assert_close(area / 1e30, 1.0, EPS);
 }

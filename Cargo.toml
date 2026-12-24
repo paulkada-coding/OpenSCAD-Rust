@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "tools/*"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.2.1"
@@ -24,3 +25,9 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# egui 0.38.1 adapted to wgpu 31 (see third_party/README.md). Remove both when
+# an egui release supports it.
+[patch.crates-io]
+eframe = { path = "third_party/eframe" }
+egui-wgpu = { path = "third_party/egui-wgpu" }

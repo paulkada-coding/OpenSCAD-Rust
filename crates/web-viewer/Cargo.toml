@@ -13,11 +13,11 @@ crate-type = ["cdylib", "rlib"]
 # The crate is empty on native targets, so `cargo build --workspace` keeps
 # working everywhere; build it with `--target wasm32-unknown-unknown`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "wgpu"] }
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu"] }
 geometry = { version = "0.2.1", path = "../geometry" }
 log = "0.4.35"
 mesh-io = { version = "0.2.1", path = "../mesh-io" }
-rfd = "0.17.2"
+rfd = "0.18.0"
 viewer = { version = "0.2.1", path = "../viewer" }
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"

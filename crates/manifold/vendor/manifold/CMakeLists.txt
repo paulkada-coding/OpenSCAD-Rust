@@ -15,9 +15,11 @@
 cmake_minimum_required(VERSION 3.18)
 project(manifold LANGUAGES CXX)
 
-# Use C++17
+# C++17 by default, guarded so -DCMAKE_CXX_STANDARD and parent projects work.
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_CXX_STANDARD 17)
+if(NOT DEFINED CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD LESS 17)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(CMAKE_VERBOSE_MAKEFILE ON)
@@ -27,39 +29,18 @@ enable_testing()
 include(GNUInstallDirs)
 include(CMakeDependentOption)
 
-# Define Manifold version
-set(MANIFOLD_VERSION_MAJOR 3)
-set(MANIFOLD_VERSION_MINOR 5)
-set(MANIFOLD_VERSION_PATCH 4)
+# Define Manifold version. The suffix is empty on a release, and on master is
+# the -alpha.N of the next release. scripts/set_version.py sets all four.
+set(MANIFOLD_VERSION_MAJOR 4)
+set(MANIFOLD_VERSION_MINOR 0)
+set(MANIFOLD_VERSION_PATCH 0)
+set(MANIFOLD_VERSION_SUFFIX "")
 set(
   MANIFOLD_VERSION
   "${MANIFOLD_VERSION_MAJOR}.${MANIFOLD_VERSION_MINOR}.${MANIFOLD_VERSION_PATCH}"
 )
 
 # Primary user facing options
-option(MANIFOLD_CROSS_SECTION "Build CrossSection for 2D support" ON)
-set(
-  MANIFOLD_CROSS_SECTION_BACKEND
-  "clipper2"
-  CACHE STRING
-        "CrossSection backend to build: clipper2 or experimental boolean2"
-)
-set_property(
-  CACHE MANIFOLD_CROSS_SECTION_BACKEND
-  PROPERTY STRINGS clipper2 boolean2
-)
-mark_as_advanced(MANIFOLD_CROSS_SECTION_BACKEND)
-if(MANIFOLD_CROSS_SECTION)
-  if(
-    NOT MANIFOLD_CROSS_SECTION_BACKEND STREQUAL "clipper2"
-    AND NOT MANIFOLD_CROSS_SECTION_BACKEND STREQUAL "boolean2"
-  )
-    message(
-      FATAL_ERROR
-        "MANIFOLD_CROSS_SECTION_BACKEND must be 'clipper2' or 'boolean2'"
-    )
-  endif()
-endif()
 option(MANIFOLD_DEBUG "Enable debug tracing/timing" OFF)
 option(MANIFOLD_ASSERT "Enable assertions - requires MANIFOLD_DEBUG" OFF)
 option(MANIFOLD_TIMING "Enable Boolean3 phase timing without debug overhead" OFF)
@@ -82,14 +63,7 @@ option(
 )
 option(MANIFOLD_TEST "Enable testing suite" ON)
 option(MANIFOLD_PYBIND "Build python bindings" OFF)
-# MANIFOLD_CBIND is only available when MANIFOLD_CROSS_SECTION is enabled
-cmake_dependent_option(
-  MANIFOLD_CBIND
-  "Build C (FFI) bindings"
-  ON
-  "MANIFOLD_CROSS_SECTION"
-  OFF
-)
+option(MANIFOLD_CBIND "Build C (FFI) bindings" ON)
 # MANIFOLD_JSBIND is only available when building with Emscripten
 cmake_dependent_option(
   MANIFOLD_JSBIND
@@ -107,7 +81,6 @@ cmake_dependent_option(
 # When the system package is unavailable, the option will be automatically set
 # to true.
 option(MANIFOLD_USE_BUILTIN_TBB "Use builtin tbb" OFF)
-option(MANIFOLD_USE_BUILTIN_CLIPPER2 "Use builtin clipper2" OFF)
 option(MANIFOLD_USE_BUILTIN_NANOBIND "Use builtin nanobind" OFF)
 
 # default to Release build
@@ -333,7 +306,7 @@ set(
   optional_assert.h
   polygon.h
   vec_view.h
-  $<$<BOOL:${MANIFOLD_CROSS_SECTION}>:cross_section.h>
+  cross_section.h
 )
 list(TRANSFORM MANIFOLD_PUBLIC_HDRS PREPEND include/manifold/)
 list(
@@ -350,9 +323,6 @@ install(
 # PkgConfig file
 if(MANIFOLD_PAR)
   set(TEMPLATE_OPTIONAL_TBB "tbb")
-endif()
-if(MANIFOLD_CROSS_SECTION AND MANIFOLD_CROSS_SECTION_BACKEND STREQUAL "clipper2")
-  set(TEMPLATE_OPTIONAL_CLIPPER "Clipper2")
 endif()
 configure_file(
   cmake/manifold.pc.in

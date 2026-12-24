@@ -17,7 +17,13 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
+#ifdef MANIFOLD_DEBUG
+#include <array>
+#include <exception>
+#endif
 
 #include "boolean3.h"
 #include "csg_tree.h"
@@ -35,7 +41,8 @@ struct MeshCompare {
     // Use NumVert() which doesn't trigger transform application.
     const size_t aVert = a.first->NumVert();
     const size_t bVert = b.first->NumVert();
-    if (aVert != bVert) return aVert < bVert;
+    // A less-than comparison would put the largest mesh at the heap's front.
+    if (aVert != bVert) return aVert > bVert;
     // Tie-break by insertion order so heap behavior is deterministic across
     return a.second < b.second;
   }
@@ -85,16 +92,17 @@ std::shared_ptr<CsgNode> CsgNode::Rotate(double xDegrees, double yDegrees,
   return Transform(transform);
 }
 
-CsgLeafNode::CsgLeafNode() : pImpl_(std::make_shared<Manifold::Impl>()) {}
+CsgLeafNode::CsgLeafNode() : CsgLeafNode(std::make_shared<Manifold::Impl>()) {}
 
 CsgLeafNode::CsgLeafNode(std::shared_ptr<const Manifold::Impl> pImpl_)
-    : pImpl_(pImpl_) {}
+    : pImpl_(pImpl_), relPrecision_(pImpl_->relPrecision_) {}
 
 CsgLeafNode::CsgLeafNode(std::shared_ptr<const Manifold::Impl> pImpl_,
-                         mat3x4 transform_)
-    : pImpl_(pImpl_), transform_(transform_) {}
+                         mat3x4 transform_, double relPrecision)
+    : pImpl_(pImpl_), transform_(transform_), relPrecision_(relPrecision) {}
 
-CsgLeafNode::CsgLeafNode(const CsgLeafNode& other) {
+CsgLeafNode::CsgLeafNode(const CsgLeafNode& other)
+    : relPrecision_(other.relPrecision_) {
   std::lock_guard<std::mutex> lock(other.mutex_);
   pImpl_ = other.pImpl_;
   transform_ = other.transform_;
@@ -102,11 +110,23 @@ CsgLeafNode::CsgLeafNode(const CsgLeafNode& other) {
 
 std::shared_ptr<const Manifold::Impl> CsgLeafNode::GetImpl() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (transform_ == mat3x4(la::identity)) return pImpl_;
-  pImpl_ =
-      std::make_shared<const Manifold::Impl>(pImpl_->Transform(transform_));
+  if (transform_ == mat3x4(la::identity) &&
+      pImpl_->relPrecision_ == relPrecision_)
+    return pImpl_;
+  auto impl = std::make_shared<Manifold::Impl>(pImpl_->Transform(transform_));
+  if (impl->relPrecision_ != relPrecision_) {
+    impl->relPrecision_ = relPrecision_;
+    impl->epsilon_ = relPrecision_ * impl->bBox_.Scale();
+  }
+  pImpl_ = impl;
   transform_ = la::identity;
   return pImpl_;
+}
+
+std::shared_ptr<CsgLeafNode> CsgLeafNode::WithPrecision(
+    double relPrecision) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return std::make_shared<CsgLeafNode>(pImpl_, transform_, relPrecision);
 }
 
 std::shared_ptr<CsgLeafNode> CsgLeafNode::ToLeafNode(
@@ -116,7 +136,8 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::ToLeafNode(
 
 std::shared_ptr<CsgNode> CsgLeafNode::Transform(const mat3x4& m) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return std::make_shared<CsgLeafNode>(pImpl_, m * Mat4(transform_));
+  return std::make_shared<CsgLeafNode>(pImpl_, m * Mat4(transform_),
+                                       relPrecision_);
 }
 
 CsgNodeType CsgLeafNode::GetNodeType() const { return CsgNodeType::Leaf; }
@@ -177,7 +198,7 @@ std::shared_ptr<CsgLeafNode> SimpleBoolean(const Manifold::Impl& a,
               << std::endl;
     std::cout << "RHS self-intersecting: " << b.IsSelfIntersecting()
               << std::endl;
-    if (ManifoldParams().verbose) {
+    if (ManifoldParams().verbose > 3) {
       if (op == OpType::Add)
         std::cout << "Add";
       else if (op == OpType::Intersect)
@@ -221,8 +242,10 @@ std::shared_ptr<CsgLeafNode> SimpleBoolean(const Manifold::Impl& a,
 std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
     const std::vector<std::shared_ptr<CsgLeafNode>>& nodes) {
   ZoneScoped;
-  double epsilon = -1;
-  double tolerance = -1;
+  // The result keeps the finest precision among the non-empty nodes, or among
+  // all nodes when every node is empty.
+  double relPrecision = std::numeric_limits<double>::infinity();
+  double emptyPrecision = relPrecision;
   Box bbox;
   int numVert = 0;
   int numEdge = 0;
@@ -233,22 +256,20 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
   std::vector<int> triIndices;
   std::vector<int> propVertIndices;
   int numPropOut = 0;
+  bool hasTangents = false;
   for (auto& node : nodes) {
     if (node->pImpl_->status_ != Manifold::Error::NoError) {
       Manifold::Impl impl;
       impl.status_ = node->pImpl_->status_;
       return ImplToLeaf(std::move(impl));
     }
-    double nodeOldScale = node->pImpl_->bBox_.Scale();
-    double nodeNewScale =
-        node->pImpl_->bBox_.Transform(node->transform_).Scale();
-    double nodeEpsilon = node->pImpl_->epsilon_;
-    nodeEpsilon *= std::max(1.0, nodeNewScale / nodeOldScale);
-    nodeEpsilon = std::max(nodeEpsilon, kPrecision * nodeNewScale);
-    if (!std::isfinite(nodeEpsilon)) nodeEpsilon = -1;
-    epsilon = std::max(epsilon, nodeEpsilon);
-    tolerance = std::max(tolerance, node->pImpl_->tolerance_);
+    // Compose applies pending transforms directly, bypassing Impl::Transform.
+    if (!all(la::isfinite(node->transform_))) {
+      return ErrorLeaf(Manifold::Error::NonFiniteVertex);
+    }
     bbox = bbox.Union(node->GetBoundingBox());
+    double& precision = node->pImpl_->IsEmpty() ? emptyPrecision : relPrecision;
+    precision = std::min(precision, node->relPrecision_);
 
     vertIndices.push_back(numVert);
     edgeIndices.push_back(numEdge * 2);
@@ -261,17 +282,21 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
     numPropOut = std::max(numPropOut, numProp);
     numPropVert +=
         numProp == 0 ? 1 : node->pImpl_->properties_.size() / numProp;
+    hasTangents |= !node->pImpl_->halfedgeTangent_.empty();
   }
 
   Manifold::Impl combined;
-  combined.epsilon_ = epsilon;
-  combined.tolerance_ = tolerance;
   combined.bBox_ = bbox;
+  if (!std::isfinite(relPrecision)) relPrecision = emptyPrecision;
+  if (std::isfinite(relPrecision)) combined.relPrecision_ = relPrecision;
+  combined.epsilon_ = combined.relPrecision_ * combined.bBox_.Scale();
   combined.vertPos_.resize_nofill(numVert);
   combined.vertNormal_.resize_nofill(numVert);
   combined.halfedge_.resize_nofill(2 * numEdge);
   combined.faceNormal_.resize_nofill(numTri);
-  combined.halfedgeTangent_.resize(2 * numEdge);
+  // An absent tangent array selects linear refinement. Do not introduce
+  // zero-weight Bezier control points when none of the inputs are smoothed.
+  if (hasTangents) combined.halfedgeTangent_.resize(2 * numEdge);
   combined.meshRelation_.triRef.resize_nofill(numTri);
   if (numPropOut > 0) {
     combined.numProp_ = numPropOut;
@@ -292,11 +317,14 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
       nodes.size() > 1 ? ExecutionPolicy::Par : ExecutionPolicy::Seq,
       countAt(0), nodes.size(),
       [&nodes, &vertIndices, &edgeIndices, &triIndices, &propVertIndices,
-       numPropOut, &combined, policy, meshIDCounterSnapshot](int i) {
+       numPropOut, hasTangents, &combined, policy,
+       meshIDCounterSnapshot](int i) {
         auto& node = nodes[i];
-        copy(node->pImpl_->halfedgeTangent_.begin(),
-             node->pImpl_->halfedgeTangent_.end(),
-             combined.halfedgeTangent_.begin() + edgeIndices[i]);
+        if (!node->pImpl_->halfedgeTangent_.empty()) {
+          copy(node->pImpl_->halfedgeTangent_.begin(),
+               node->pImpl_->halfedgeTangent_.end(),
+               combined.halfedgeTangent_.begin() + edgeIndices[i]);
+        }
         const int nextVert = vertIndices[i];
         const int nextEdge = edgeIndices[i];
         const int nextProp = propVertIndices[i];
@@ -331,8 +359,7 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
           // per-meshID so world-frame normals stay in sync. Covers mixed
           // input nodes (some meshIDs with hasNormals, some without).
           if (numProp >= 3 && node->transform_ != mat3x4(la::identity)) {
-            const mat3 normalTransform =
-                la::inverse(la::transpose(mat3(node->transform_)));
+            const mat3 normalTransform = NormalTransform(node->transform_);
             Manifold::Impl::EagerTransformPropNormals(
                 node->pImpl_->halfedge_, node->pImpl_->meshRelation_,
                 normalTransform, newProp, oldProp.size() / numProp, numPropOut,
@@ -357,8 +384,7 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
               node->pImpl_->vertPos_.begin(), [&transform](vec3 position) {
                 return transform * vec4(position, 1.0);
               });
-          mat3 normalTransform =
-              la::inverse(la::transpose(mat3(node->transform_)));
+          mat3 normalTransform = NormalTransform(node->transform_);
           auto vertNormalBegin =
               TransformIterator(node->pImpl_->vertNormal_.begin(),
                                 TransformNormals({normalTransform}));
@@ -372,7 +398,7 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
           copy_n(faceNormalBegin, node->pImpl_->faceNormal_.size(),
                  combined.faceNormal_.begin() + triIndices[i]);
 
-          const bool invert = la::determinant(mat3(node->transform_)) < 0;
+          const bool invert = IsTransformReflection(node->transform_);
           for_each_n(policy, countAt(0), node->pImpl_->halfedgeTangent_.size(),
                      TransformTangents{combined.halfedgeTangent_,
                                        edgeIndices[i], mat3(node->transform_),
@@ -381,6 +407,22 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
           if (invert)
             for_each_n(policy, countAt(triIndices[i]), node->pImpl_->NumTri(),
                        FlipTris{combined.halfedge_});
+        }
+        if (hasTangents && node->pImpl_->halfedgeTangent_.empty()) {
+          // Missing tangents describe a faceted input. The combined mesh has
+          // a tangent array, so give these edges the unit-weight cubic control
+          // points of a straight line. Use the final geometry after transforms
+          // and winding reversal have been applied.
+          for_each_n(policy, countAt(0), node->pImpl_->halfedge_.size(),
+                     [&](int edge) {
+                       const int newEdge = nextEdge + edge;
+                       const vec3 start =
+                           combined.vertPos_[combined.halfedge_.Start(newEdge)];
+                       const vec3 end =
+                           combined.vertPos_[combined.halfedge_.End(newEdge)];
+                       combined.halfedgeTangent_[newEdge] =
+                           vec4((end - start) / 3.0, 1.0);
+                     });
         }
         // Since the nodes may be copies containing the same meshIDs, it is
         // important to add an offset so that each node instance gets
@@ -411,8 +453,6 @@ std::shared_ptr<CsgLeafNode> CsgLeafNode::Compose(
     }
   }
 
-  // required to remove parts that are smaller than the tolerance
-  combined.RemoveDegenerates();
   combined.SortGeometry();
   combined.IncrementMeshIDs();
   return ImplToLeaf(std::move(combined));
@@ -455,6 +495,12 @@ std::shared_ptr<CsgLeafNode> BatchBoolean(
   std::vector<uint64_t> parallelSerial;
   for (int i = 0; i < 4; i++) parallelTmp.push_back(nullptr);
   for (int i = 0; i < 4; i++) parallelSerial.push_back(0);
+#ifdef MANIFOLD_DEBUG
+  // An exception escaping a task cancels the group, and the nested parallel
+  // loops of the tasks still running would then skip their work, leaving them
+  // to compute on uninitialized data. Each task keeps its own exception.
+  std::array<std::exception_ptr, 4> parallelError;
+#endif
 #endif
   while (heapNodes.size() > 1) {
     if (IsCancelled(ctx)) return ErrorLeaf(Manifold::Error::Cancelled);
@@ -468,8 +514,16 @@ std::shared_ptr<CsgLeafNode> BatchBoolean(
 #if MANIFOLD_PAR == 1
       parallelSerial[i] = nextSerial++;
       group.run([&, i, a = std::move(a.first), b = std::move(b.first)]() {
-        parallelTmp[i] =
-            SimpleBoolean(*a->GetImpl(), *b->GetImpl(), operation, ctx);
+#ifdef MANIFOLD_DEBUG
+        try {
+#endif
+          parallelTmp[i] =
+              SimpleBoolean(*a->GetImpl(), *b->GetImpl(), operation, ctx);
+#ifdef MANIFOLD_DEBUG
+        } catch (...) {
+          parallelError[i] = std::current_exception();
+        }
+#endif
       });
 #else
       auto result = SimpleBoolean(*a.first->GetImpl(), *b.first->GetImpl(),
@@ -479,6 +533,10 @@ std::shared_ptr<CsgLeafNode> BatchBoolean(
     }
 #if MANIFOLD_PAR == 1
     group.wait();
+#ifdef MANIFOLD_DEBUG
+    for (const std::exception_ptr& error : parallelError)
+      if (error) std::rethrow_exception(error);
+#endif
     for (int i = 0; i < 4 && parallelTmp[i]; i++)
       tmp.emplace_back(std::move(parallelTmp[i]), parallelSerial[i]);
 #endif
@@ -513,29 +571,51 @@ std::shared_ptr<CsgLeafNode> BatchUnion(
                              ? (children.size() - kMaxUnionSize)
                              : 0;
     Vec<Box> boxes;
+    Vec<double> epsilons;
     boxes.reserve(children.size() - start);
+    epsilons.reserve(children.size() - start);
     for (size_t i = start; i < children.size(); i++) {
       boxes.push_back(children[i]->GetBoundingBox());
+      epsilons.push_back(children[i]->RelPrecision() * boxes.back().Scale());
     }
     // partition the children into a set of disjoint sets
     // each set contains a set of children that are pairwise disjoint
-    std::vector<Vec<size_t>> disjointSets;
+    struct DisjointSet {
+      Vec<size_t> members;
+      Box bounds;
+    };
+    std::vector<DisjointSet> disjointSets;
     for (size_t i = 0; i < boxes.size(); i++) {
-      auto lambda = [&boxes, i](const Vec<size_t>& set) {
-        return std::find_if(set.begin(), set.end(), [&boxes, i](size_t j) {
-                 return boxes[i].DoesOverlap(boxes[j]);
-               }) == set.end();
+      const Box query(boxes[i].min - epsilons[i], boxes[i].max + epsilons[i]);
+      auto lambda = [&boxes, &epsilons, &query, i](const DisjointSet& set) {
+        // Every pair's tolerance is at most this child's epsilon. Missing
+        // the whole set's bounds therefore also misses every member.
+        // Non-finite boxes must retain the original per-member grouping.
+        if (query.IsFinite() && set.bounds.IsFinite() &&
+            !query.DoesOverlap(set.bounds))
+          return true;
+        return std::find_if(set.members.begin(), set.members.end(),
+                            [&boxes, &epsilons, i](size_t j) {
+                              // Children touching within the pair's tie
+                              // tolerance are booleaned, not composed.
+                              const double tol =
+                                  std::min(epsilons[i], epsilons[j]);
+                              return Box(boxes[i].min - tol, boxes[i].max + tol)
+                                  .DoesOverlap(boxes[j]);
+                            }) == set.members.end();
       };
       auto it = std::find_if(disjointSets.begin(), disjointSets.end(), lambda);
       if (it == disjointSets.end()) {
-        disjointSets.push_back(std::vector<size_t>{i});
+        disjointSets.push_back({std::vector<size_t>{i}, boxes[i]});
       } else {
-        it->push_back(i);
+        it->members.push_back(i);
+        it->bounds = it->bounds.Union(boxes[i]);
       }
     }
     // compose each set of disjoint children
     std::vector<std::shared_ptr<CsgLeafNode>> impls;
-    for (auto& set : disjointSets) {
+    for (auto& disjoint : disjointSets) {
+      auto& set = disjoint.members;
       if (set.size() == 1) {
         impls.push_back(children[start + set[0]]);
       } else {
@@ -758,8 +838,10 @@ std::shared_ptr<CsgLeafNode> CsgOpNode::ToLeafNode(
       // eval of any op on the stack returns Cancelled.
       auto cancelled = ErrorLeaf(Manifold::Error::Cancelled);
       for (auto& frame : stack) {
+        auto guard = frame->op_node->impl_.GetGuard();
         if (!frame->op_node->cache_) frame->op_node->cache_ = cancelled;
       }
+      auto guard = impl_.GetGuard();
       cache_ = cancelled;
       return cache_;
     }
@@ -844,6 +926,7 @@ std::shared_ptr<CsgLeafNode> CsgOpNode::ToLeafNode(
       }
     }
   }
+  auto guard = impl_.GetGuard();
   return cache_;
 }
 
@@ -864,24 +947,26 @@ size_t CsgOpNode::NumLeaves() const {
   // An already-evaluated CsgOpNode counts as a single leaf for the purposes
   // of estimating remaining boolean work. Iterative walk: `+=` chains can
   // produce very deep CsgOpNode trees that would blow the call stack if
-  // this were recursive.
-  if (cache_ != nullptr) return 1;
+  // this were recursive. Another thread may evaluate a shared op node
+  // meanwhile, so read cache_ under the node's guard and hold each child
+  // op node by shared_ptr, since its evaluation can drop the children.
   size_t total = 0;
-  std::vector<const CsgOpNode*> stack;
-  stack.push_back(this);
+  std::vector<std::shared_ptr<const CsgOpNode>> stack;
+  stack.push_back(
+      std::static_pointer_cast<const CsgOpNode>(shared_from_this()));
   while (!stack.empty()) {
-    const CsgOpNode* op = stack.back();
+    std::shared_ptr<const CsgOpNode> op = stack.back();
     stack.pop_back();
+    auto impl = op->impl_.GetGuard();
     if (op->cache_ != nullptr) {
       total += 1;
       continue;
     }
-    auto impl = op->impl_.GetGuard();
     for (const auto& child : *impl) {
       if (child->GetNodeType() == CsgNodeType::Leaf) {
         total += 1;
       } else {
-        stack.push_back(static_cast<const CsgOpNode*>(child.get()));
+        stack.push_back(std::static_pointer_cast<const CsgOpNode>(child));
       }
     }
   }

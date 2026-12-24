@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #pragma once
+#include <array>
 #include <cstdint>  // uint32_t, uint64_t
 #include <functional>
 #include <memory>  // needed for shared_ptr
@@ -23,6 +24,13 @@
 #include "manifold/vec_view.h"
 
 namespace manifold {
+
+/**
+ * @brief Returns the version of the Manifold library.
+ *
+ * @return Version as {major, minor, patch}.
+ */
+std::array<int, 3> Version();
 
 /**
  * @ingroup Debug
@@ -84,8 +92,8 @@ class Manifold {
   ///@{
   Manifold(const MeshGL&);
   Manifold(const MeshGL64&);
-  MeshGL GetMeshGL(int normalIdx = -1) const;
-  MeshGL64 GetMeshGL64(int normalIdx = -1) const;
+  MeshGL GetMeshGL() const;
+  MeshGL64 GetMeshGL64() const;
   ///@}
 
   /** @name Constructors
@@ -93,15 +101,12 @@ class Manifold {
    */
   ///@{
   std::vector<Manifold> Decompose() const;
-  [[deprecated(
-      "Compose is deprecated, use BatchBoolean with OpType::Add instead.")]]
-  static Manifold Compose(const std::vector<Manifold>&);
   static Manifold Tetrahedron();
   static Manifold Cube(vec3 size = vec3(1.0), bool center = false);
   static Manifold Cylinder(double height, double radiusLow,
-                           double radiusHigh = -1.0, int circularSegments = 0,
-                           bool center = false);
-  static Manifold Sphere(double radius, int circularSegments = 0);
+                           double radiusHigh = -1.0,
+                           CircularQuality quality = {}, bool center = false);
+  static Manifold Sphere(double radius, CircularQuality quality = {});
   static Manifold LevelSet(std::function<double(vec3)> sdf, Box bounds,
                            double edgeLength, double level = 0,
                            double tolerance = -1, bool canParallel = true);
@@ -117,7 +122,7 @@ class Manifold {
                           int nDivisions = 0, double twistDegrees = 0.0,
                           vec2 scaleTop = vec2(1.0));
   static Manifold Revolve(const Polygons& crossSection,
-                          int circularSegments = 0,
+                          CircularQuality quality = {},
                           double revolveDegrees = 360.0f);
   ///@}
 
@@ -146,17 +151,20 @@ class Manifold {
   Error Status() const;
 
   /// Returns a copy of this Manifold with the given ExecutionContext attached.
-  /// The attachment is consumed only by `Status()` (for deferred CSG trees)
-  /// and the eager ops (`Refine` / `RefineToLength` / `RefineToTolerance`,
-  /// `Hull`, `MinkowskiSum` / `MinkowskiDifference`); those snapshot the ctx
-  /// and report progress / observe cancellation through it. Other queries
-  /// that force evaluation (`Volume`, `GetMeshGL`, `BoundingBox`, etc.) do
-  /// not currently observe attached ctx.
+  /// The attachment is consumed only by `Status()`, `WithPrecision()` and
+  /// `GetPrecision()` (for deferred CSG trees) and the eager ops (`Refine` /
+  /// `RefineToLength` / `RefineToTolerance`, `Hull`, `MinkowskiSum` /
+  /// `MinkowskiDifference`); those snapshot the ctx and report progress /
+  /// observe cancellation through it. Other queries that force evaluation
+  /// (`Volume`, `GetMeshGL`, `BoundingBox`, etc.) do not currently observe
+  /// attached ctx.
   ///
-  /// Deferred ops (Boolean operators, Translate / Rotate / Scale / Transform
-  /// / Mirror / Warp / SetTolerance / Simplify, BatchBoolean, the
-  /// vector-of-Manifold Hull) ignore any attached ctx and produce a result
-  /// with no attached ctx. Inputs are not mutated. The idiom for observing a
+  /// Every other op that returns a Manifold ignores any attached ctx and
+  /// produces a result with no attached ctx. That includes the deferred ops
+  /// (Boolean operators, Translate / Rotate / Scale / Transform / Mirror,
+  /// BatchBoolean, the vector-of-Manifold Hull) and the ones that evaluate
+  /// their input right away (Warp, Simplify, Split, SetProperties, etc.).
+  /// Inputs are not mutated. The idiom for observing a
   /// deferred tree is therefore:
   ///
   ///   (a + b - c).WithContext(ctx).Status();
@@ -170,6 +178,9 @@ class Manifold {
   /// Manifold). Only ops that derive a *new* Manifold drop the attachment.
   Manifold WithContext(const ExecutionContext& ctx) const;
 
+  Manifold WithPrecision(double relPrecision) const;
+  double GetPrecision() const;
+
   bool IsEmpty() const;
   size_t NumVert() const;
   size_t NumEdge() const;
@@ -178,7 +189,6 @@ class Manifold {
   size_t NumPropVert() const;
   Box BoundingBox() const;
   int Genus() const;
-  double GetTolerance() const;
   ///@}
 
   /** @name Measurement
@@ -188,6 +198,7 @@ class Manifold {
   double Volume() const;
   double MinGap(const Manifold& other, double searchLength) const;
   std::vector<RayHit> RayCast(vec3 origin, vec3 endpoint) const;
+  std::vector<int> WindingNumber(const std::vector<vec3>& points) const;
   ///@}
 
   /** @name Mesh ID
@@ -196,7 +207,7 @@ class Manifold {
    */
   ///@{
   int OriginalID() const;
-  Manifold AsOriginal() const;
+  Manifold AsOriginal(int id = -1) const;
   static uint32_t ReserveIDs(uint32_t);
   ///@}
 
@@ -211,8 +222,8 @@ class Manifold {
   Manifold Transform(const mat3x4&) const;
   Manifold Warp(std::function<void(vec3&)>) const;
   Manifold WarpBatch(std::function<void(VecView<vec3>)>) const;
-  Manifold SetTolerance(double) const;
   Manifold Simplify(double tolerance = 0) const;
+  Manifold RemoveDegenerates() const;
   ///@}
 
   /** @name Boolean
@@ -245,8 +256,7 @@ class Manifold {
       int numProp,
       std::function<void(double*, vec3, const double*)> propFunc) const;
   Manifold CalculateCurvature(int gaussianIdx, int meanIdx) const;
-  Manifold CalculateNormals(int normalIdx = 0,
-                            double minSharpAngle = 52.5) const;
+  Manifold CalculateNormals(double minSharpAngle = 52.5) const;
   ///@}
 
   /** @name Smoothing
@@ -257,13 +267,7 @@ class Manifold {
   Manifold Refine(int) const;
   Manifold RefineToLength(double) const;
   Manifold RefineToTolerance(double) const;
-  Manifold SmoothByNormals(int normalIdx = 0) const;
-  Manifold SmoothOut(double minSharpAngle = 52.5,
-                     double minSmoothness = 0) const;
-  static Manifold Smooth(const MeshGL&,
-                         const std::vector<Smoothness>& sharpenedEdges = {});
-  static Manifold Smooth(const MeshGL64&,
-                         const std::vector<Smoothness>& sharpenedEdges = {});
+  Manifold SmoothByNormals() const;
   ///@}
 
   /** @name Convex Hull
@@ -271,7 +275,7 @@ class Manifold {
   ///@{
   Manifold Hull() const;
   static Manifold Hull(const std::vector<Manifold>& manifolds);
-  static Manifold Hull(const std::vector<vec3>& pts);
+  static Manifold Hull(const std::vector<vec3>& points);
   ///@}
 
   /** @name I/O
@@ -290,10 +294,9 @@ class Manifold {
    *   Manifold obj_m = Manifold::ReadOBJ(ifile);
    *   ifile.close();
    *   if (obj_m.Status() != Manifold::Error::NoError) {
-   *      std::cerr << "Failed reading " << filename << ":\n";
-   *      std::cerr << Manifold::ToString(obj_m.Status()) << "\n";
+   *      std::cerr << "Failed reading " << filename << ": "
+   *                << ToString(obj_m.Status()) << "\n";
    *   }
-   *   ifile.close();
    * }
    * @endcode
    *
@@ -308,6 +311,9 @@ class Manifold {
    * }
    * ofile.close();
    * @endcode
+   *
+   * ReadOBJ reads double-precision positions, so the result has
+   * kMinRelativePrecision, like Manifold(MeshGL64).
    */
 #ifndef MANIFOLD_NO_IOSTREAM
   static Manifold ReadOBJ(std::istream& stream);
@@ -319,8 +325,10 @@ class Manifold {
    */
   ///@{
   bool MatchesTriNormals() const;
+  bool HasSimpleProps() const;
   size_t NumDegenerateTris() const;
   double GetEpsilon() const;
+  Manifold TriID2FaceID() const;
   ///@}
 
   struct Impl;
@@ -343,23 +351,37 @@ class Manifold {
   // the user's ExecutionContext if a ctx-attached Manifold survives it.
   // Propagates through copy ctor / op= (raw copy preserves the attachment).
   // Manifold-returning ops do *not* propagate it: derived Manifolds get a
-  // null ctx_. Eager ops (Status, Refine family) snapshot ctx_ to observe
-  // their in-call work; the snapshot uses std::atomic_load, which pins the
-  // Impl across long-running evaluations even if a concurrent op= reseats
-  // ctx_ mid-eval.
+  // null ctx_. Eager ops (Status, WithPrecision, GetPrecision, Refine family,
+  // Hull, Minkowski) snapshot ctx_ to observe their in-call work; the snapshot
+  // uses an atomic load, which pins the Impl across long-running evaluations
+  // even if a concurrent op= reseats ctx_ mid-eval.
   //
-  // Accessed only via std::atomic_load / std::atomic_store: no const method
-  // mutates ctx_, but op= and the copy ctor write it on a Manifold that
+  // Accessed only atomically (AtomicLoadShared/AtomicStoreShared): no const
+  // method mutates ctx_, but op= and the copy ctor write it on a Manifold that
   // may be concurrently observed by const methods on other threads. The
   // atomic-shared-ptr free functions give a torn-read-free snapshot
   // without taking a lock. (pNode_ uses a mutex instead because lazy CSG
-  // eval mutates it through const methods, which atomic_load can't model.)
+  // eval mutates it through const methods, which an atomic load can't model.)
   std::shared_ptr<ExecutionContext::Impl> ctx_;
 
   std::shared_ptr<CsgNode> LoadPNode() const;
   CsgLeafNode& GetCsgLeafNode(ExecutionContext::Impl* ctx = nullptr) const;
 };
 /** @} */
+
+/**
+ * Returns the enumerator name of an error status, such as "NotManifold". The
+ * bindings use it to name their enum values and as the JS error code. Values
+ * outside the enum give "UnknownError".
+ */
+const char* ErrorName(Manifold::Error error);
+
+/**
+ * Returns a short English description of an error status, such as "Not
+ * manifold". Every binding uses these messages. Values outside the enum give
+ * "Unknown error".
+ */
+const char* ToString(Manifold::Error error);
 
 /** @addtogroup Debug
  *  @ingroup Optional
@@ -370,43 +392,6 @@ class Manifold {
  *  @{
  */
 #ifdef MANIFOLD_DEBUG
-inline std::string ToString(const Manifold::Error& error) {
-  switch (error) {
-    case Manifold::Error::NoError:
-      return "No Error";
-    case Manifold::Error::NonFiniteVertex:
-      return "Non Finite Vertex";
-    case Manifold::Error::NotManifold:
-      return "Not Manifold";
-    case Manifold::Error::VertexOutOfBounds:
-      return "Vertex Out Of Bounds";
-    case Manifold::Error::PropertiesWrongLength:
-      return "Properties Wrong Length";
-    case Manifold::Error::MissingPositionProperties:
-      return "Missing Position Properties";
-    case Manifold::Error::MergeVectorsDifferentLengths:
-      return "Merge Vectors Different Lengths";
-    case Manifold::Error::MergeIndexOutOfBounds:
-      return "Merge Index Out Of Bounds";
-    case Manifold::Error::TransformWrongLength:
-      return "Transform Wrong Length";
-    case Manifold::Error::RunIndexWrongLength:
-      return "Run Index Wrong Length";
-    case Manifold::Error::FaceIDWrongLength:
-      return "Face ID Wrong Length";
-    case Manifold::Error::InvalidConstruction:
-      return "Invalid Construction";
-    case Manifold::Error::ResultTooLarge:
-      return "Result Too Large";
-    case Manifold::Error::InvalidTangents:
-      return "Invalid Tangents";
-    case Manifold::Error::Cancelled:
-      return "Cancelled";
-    default:
-      return "Unknown Error";
-  };
-}
-
 inline std::ostream& operator<<(std::ostream& stream,
                                 const Manifold::Error& error) {
   return stream << ToString(error);

@@ -8,14 +8,14 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1.0.104"
-eframe = { version = "0.37.0", features = ["persistence"] }
+eframe = { version = "0.38.1", features = ["persistence"] }
 env_logger = "0.11.11"
 geometry = { version = "0.2.1", path = "../geometry" }
 log = "0.4.35"
 mesh-io = { version = "0.2.1", path = "../mesh-io" }
 mesher = { version = "0.2.1", path = "../mesher" }
 render = { version = "0.2.1", path = "../render" }
-rfd = "0.17.2"
+rfd = "0.18.0"
 scad-customizer = { version = "0.2.1", path = "../scad-customizer" }
 scad-eval = { version = "0.2.1", path = "../scad-eval" }
 scad-syntax = { version = "0.2.1", path = "../scad-syntax" }

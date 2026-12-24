@@ -1,12 +1,13 @@
 //! Builds the vendored Manifold kernel and links it statically.
 //!
 //! Sources live in `vendor/` so the build needs no network access:
-//! - Manifold v3.5.4 (commit ce50d78021d64507f89e8c9fc2c2e51018117857), the
+//! - Manifold v4.0.0 (commit 2800e3b453e4c16b4c28530d8cdaa6451d423369), the
 //!   subset needed for the library and its C bindings: `CMakeLists.txt`,
 //!   `LICENSE`, `AUTHORS`, `cmake/`, `include/`, `src/`, `bindings/c/`.
-//! - Clipper2 at commit 46f639177fe418f9689e8ddb74f08a870c71f5b4 (the pin in
-//!   Manifold's `cmake/manifoldDeps.cmake`): `LICENSE` and `CPP/` without
-//!   tests, examples and utilities.
+//! - Clipper2 2.0.1 at commit 46f639177fe418f9689e8ddb74f08a870c71f5b4, the
+//!   one OpenSCAD uses: `LICENSE` and `CPP/` without tests, examples and
+//!   utilities. Manifold itself no longer needs it since 4.0; the mesher's 2D
+//!   operations do (`src/clipper.rs`).
 //!
 //! To upgrade, replace both trees from the new upstream tags and update the
 //! versions above (and in the crate docs).
@@ -46,40 +47,47 @@ fn main() {
 
     let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
 
-    // --- Manifold + Clipper2 (CMake) ---
+    // Explicit flags: otherwise the cmake crate replaces the Release flags
+    // with cc's (no /O2, no /DNDEBUG) and silences warnings.
+    // /EHs /EHc-: C++ exceptions may propagate through `extern "C"` functions
+    // (manifoldc), so that the shim can catch them.
+    // /MP: compile the files of each target in parallel.
+    let release_flags = |cfg: &mut cmake::Config| {
+        cfg.profile("Release").define("BUILD_SHARED_LIBS", "OFF");
+        if msvc {
+            let common = "/DWIN32 /D_WINDOWS /nologo /Brepro /MP /W3";
+            cfg.define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreadedDLL")
+                .define("CMAKE_C_FLAGS", common)
+                .define("CMAKE_CXX_FLAGS", format!("{common} /GR /EHs /EHc-"))
+                .define("CMAKE_C_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG")
+                .define("CMAKE_CXX_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG");
+        }
+    };
+
+    // --- Clipper2 (CMake) ---
+    let mut cfg = cmake::Config::new(clipper_src.join("CPP"));
+    release_flags(&mut cfg);
+    let clipper_dst = cfg
+        .out_dir(out_dir.join("clipper2"))
+        .define("CLIPPER2_UTILS", "OFF")
+        .define("CLIPPER2_EXAMPLES", "OFF")
+        .define("CLIPPER2_TESTS", "OFF")
+        .define("CLIPPER2_USINGZ", "OFF")
+        .build();
+
+    // --- Manifold (CMake) ---
     let mut cfg = cmake::Config::new(&manifold_src);
-    cfg.profile("Release")
-        .define("BUILD_SHARED_LIBS", "OFF")
-        .define("MANIFOLD_CROSS_SECTION", "ON")
+    release_flags(&mut cfg);
+    let manifold_dst = cfg
+        .out_dir(out_dir.join("manifold"))
         .define("MANIFOLD_CBIND", "ON")
         .define("MANIFOLD_PAR", "OFF")
         .define("MANIFOLD_TEST", "OFF")
         .define("MANIFOLD_PYBIND", "OFF")
         .define("MANIFOLD_JSBIND", "OFF")
         .define("MANIFOLD_DEBUG", "OFF")
-        // Never download anything: Clipper2 comes from vendor/.
         .define("MANIFOLD_DOWNLOADS", "OFF")
-        .define("MANIFOLD_USE_BUILTIN_CLIPPER2", "ON")
-        // FetchContent reads the upper-case name, Manifold's own "is it
-        // provided?" check the mixed-case one.
-        .define("FETCHCONTENT_SOURCE_DIR_CLIPPER2", &clipper_src)
-        .define("FETCHCONTENT_SOURCE_DIR_Clipper2", &clipper_src)
-        .define("FETCHCONTENT_FULLY_DISCONNECTED", "ON")
-        .define("CLIPPER2_USINGZ", "OFF");
-    if msvc {
-        // Explicit flags: otherwise the cmake crate replaces the Release
-        // flags with cc's (no /O2, no /DNDEBUG) and silences warnings.
-        // /EHs /EHc-: C++ exceptions may propagate through `extern "C"`
-        // functions (manifoldc), so that the shim can catch them.
-        // /MP: compile the files of each target in parallel.
-        let common = "/DWIN32 /D_WINDOWS /nologo /Brepro /MP /W3";
-        cfg.define("CMAKE_MSVC_RUNTIME_LIBRARY", "MultiThreadedDLL")
-            .define("CMAKE_C_FLAGS", common)
-            .define("CMAKE_CXX_FLAGS", format!("{common} /GR /EHs /EHc-"))
-            .define("CMAKE_C_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG")
-            .define("CMAKE_CXX_FLAGS_RELEASE", "/O2 /Ob2 /DNDEBUG");
-    }
-    let dst = cfg.build();
+        .build();
 
     // --- Exception-safe shim (cc) ---
     let mut shim = cc::Build::new();
@@ -96,9 +104,13 @@ fn main() {
     shim.compile("manifold_shim");
 
     // --- Link (dependents after dependencies' users) ---
-    for lib in ["manifoldc", "manifold", "Clipper2"] {
+    for (lib, dst) in [
+        ("manifoldc", &manifold_dst),
+        ("manifold", &manifold_dst),
+        ("Clipper2", &clipper_dst),
+    ] {
         let dir = find_lib(&dst.join("lib"), lib)
-            .or_else(|| find_lib(&dst, lib))
+            .or_else(|| find_lib(dst, lib))
             .unwrap_or_else(|| panic!("static library '{lib}' not found under {}", dst.display()));
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=static={lib}");

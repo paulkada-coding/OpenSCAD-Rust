@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cmath>
 #include <limits>
+#include <utility>
 
 #if MANIFOLD_PAR == 1
 #include <tbb/combinable.h>
@@ -25,11 +27,13 @@
 namespace {
 using namespace manifold;
 
+// Computes each triangle's contributions to its vertices' curvature sums. The
+// sums are accumulated afterwards in triangle order, so the result doesn't
+// depend on the execution policy or thread scheduling.
 struct CurvatureAngles {
-  VecView<double> meanCurvature;
-  VecView<double> gaussianCurvature;
-  VecView<double> area;
-  VecView<double> degree;
+  VecView<double> dihedral;  // per halfedge, if mean curvature is requested
+  VecView<double> angle;     // per halfedge, if Gaussian curvature is requested
+  VecView<double> area3;     // per triangle, a third of its area
   const Halfedges& halfedge;
   VecView<const vec3> vertPos;
   VecView<const vec3> triNormal;
@@ -43,29 +47,29 @@ struct CurvatureAngles {
       const int endVert = halfedge.End(edgeIdx);
       edge[i] = vertPos[endVert] - vertPos[startVert];
       edgeLength[i] = la::length(edge[i]);
-      edge[i] /= edgeLength[i];
-      const int neighborTri = halfedge.Pair(edgeIdx) / 3;
-      const double dihedral =
-          0.25 * edgeLength[i] *
-          math::asin(la::dot(la::cross(triNormal[tri], triNormal[neighborTri]),
-                             edge[i]));
-      AtomicAdd(meanCurvature[startVert], dihedral);
-      AtomicAdd(meanCurvature[endVert], dihedral);
-      AtomicAdd(degree[startVert], 1.0);
+      if (edgeLength[i] > 0) edge[i] /= edgeLength[i];
+      if (!dihedral.empty()) {
+        const int neighborTri = halfedge.Pair(edgeIdx) / 3;
+        const double sine =
+            la::dot(la::cross(triNormal[tri], triNormal[neighborTri]), edge[i]);
+        const double cosine = la::dot(triNormal[tri], triNormal[neighborTri]);
+        // Retain the signed exterior angle even when it exceeds pi/2.
+        dihedral[edgeIdx] = 0.25 * edgeLength[i] * math::atan2(sine, cosine);
+      }
     }
 
-    vec3 phi;
-    phi[0] = math::acos(-la::dot(edge[2], edge[0]));
-    phi[1] = math::acos(-la::dot(edge[0], edge[1]));
-    phi[2] = kPi - phi[0] - phi[1];
-    const double area3 = edgeLength[0] * edgeLength[1] *
-                         la::length(la::cross(edge[0], edge[1])) / 6;
-
-    for (int i : {0, 1, 2}) {
-      const int vert = halfedge.Start(3 * tri + i);
-      AtomicAdd(gaussianCurvature[vert], -phi[i]);
-      AtomicAdd(area[vert], area3);
+    if (!angle.empty()) {
+      // Normalized edge dot products can round just outside [-1, 1].
+      const double phi0 =
+          math::acos(la::clamp(-la::dot(edge[2], edge[0]), -1.0, 1.0));
+      const double phi1 =
+          math::acos(la::clamp(-la::dot(edge[0], edge[1]), -1.0, 1.0));
+      angle[3 * tri] = phi0;
+      angle[3 * tri + 1] = phi1;
+      angle[3 * tri + 2] = kPi - phi0 - phi1;
     }
+    area3[tri] = edgeLength[0] * edgeLength[1] *
+                 la::length(la::cross(edge[0], edge[1])) / 6;
   }
 };
 
@@ -191,11 +195,14 @@ bool Manifold::Impl::IsSelfIntersecting() const {
 }
 
 /**
- * Returns true if all triangles are CCW relative to their triNormals_.
+ * Returns true if all triangles are CCW relative to their faceNormal_, with
+ * tolerances scaled by epsilon. If checkFlat, also returns false if a triangle
+ * is far from the plane of its faceNormal_.
  */
-bool Manifold::Impl::MatchesTriNormals() const {
+bool Manifold::Impl::MatchesTriNormals(double epsilon, bool checkFlat) const {
   if (halfedge_.size() == 0 || faceNormal_.size() != NumTri()) return true;
-  return all_of(countAt(0_uz), countAt(NumTri()), [this](size_t face) {
+  const double tol = 1000 * epsilon;
+  return all_of(countAt(0_uz), countAt(NumTri()), [&](size_t face) {
     if (halfedge_.Pair(3 * face) < 0) return true;
 
     const mat2x3 projection = GetAxisAlignedProjection(faceNormal_[face]);
@@ -210,28 +217,61 @@ bool Manifold::Impl::MatchesTriNormals() const {
       max = std::max(max, d);
       min = std::min(min, d);
     }
-    if (max - min > 2 * tolerance_) return false;
+    if (checkFlat && max - min > tol) return false;
 
-    const int ccw = CCW(v[0], v[1], v[2], epsilon_ * 2);
+    // Rejects triangles reversed by more than 10 epsilon.
+    const int ccw = CCW(v[0], v[1], v[2], 20 * epsilon);
     return ccw >= 0;
   });
 }
 
 /**
- * Returns the number of triangles that are colinear within tolerance_.
+ * Returns true if the triangle has no area when projected along the axis
+ * closest to normal.
+ */
+bool Manifold::Impl::IsFlat(int tri, vec3 normal) const {
+  const mat2x3 projection = GetAxisAlignedProjection(normal);
+  vec2 v[3];
+  for (int i : {0, 1, 2})
+    v[i] = projection * vertPos_[halfedge_.Start(3 * tri + i)];
+  return CCW(v[0], v[1], v[2], epsilon_ / 2) == 0;
+}
+
+/**
+ * Returns the number of triangles that are flat along their face normal.
  */
 int Manifold::Impl::NumDegenerateTris() const {
-  if (halfedge_.size() == 0 || faceNormal_.size() != NumTri()) return true;
+  if (halfedge_.size() == 0 || faceNormal_.size() != NumTri()) return 0;
   return count_if(countAt(0_uz), countAt(NumTri()), [this](size_t face) {
-    if (halfedge_.Pair(3 * face) < 0) return true;
+    if (halfedge_.Pair(3 * face) < 0) return false;
+    return IsFlat(face, faceNormal_[face]);
+  });
+}
 
-    const mat2x3 projection = GetAxisAlignedProjection(faceNormal_[face]);
-    vec2 v[3];
-    for (int i : {0, 1, 2})
-      v[i] = projection * vertPos_[halfedge_.Start(3 * face + i)];
+/**
+ * Returns true if properties are shared everywhere except across mesh
+ * boundaries. This is not true in general, but only because an input mesh may
+ * have property discontinuities. For simple input meshes where properties are
+ * 1:1 with verts, this HasSimpleProps condition should still be true after any
+ * combination of boolean operations and simplifications. CalculateNormals()
+ * will cause this to be false anytime the mesh contains a sharp edge.
+ */
+bool Manifold::Impl::HasSimpleProps() const {
+  if (halfedge_.size() == 0 || NumProp() == 0) return true;
+  return all_of(countAt(0_uz), countAt(halfedge_.size()), [this](size_t edge) {
+    const int pair = halfedge_.Pair(edge);
+    if (pair < 0 || !halfedge_.IsForward(edge)) return true;
 
-    const int ccw = CCW(v[0], v[1], v[2], tolerance_ / 2);
-    return ccw == 0;
+    const bool propsMatch = halfedge_.Prop(edge) == halfedge_.PropEnd(pair) &&
+                            halfedge_.Prop(pair) == halfedge_.PropEnd(edge);
+    const bool meshesMatch = meshRelation_.triRef[halfedge_.Tri(edge)].meshID ==
+                             meshRelation_.triRef[halfedge_.Tri(pair)].meshID;
+    // if (meshesMatch != propsMatch) {
+    //   std::cout << "edge: " << edge << ", pair: " << pair
+    //             << ", meshesMatch: " << meshesMatch
+    //             << ", propsMatch: " << propsMatch << std::endl;
+    // }
+    return meshesMatch == propsMatch;
   });
 }
 
@@ -260,6 +300,16 @@ bool Manifold::Impl::IsConvex() const {
         linalg::dot(edgeVec, linalg::cross(normal0, normal1)) > 0;
     return convex;
   });
+}
+
+/**
+ * Returns true if the Manifold has negative volume, not including manifolds
+ * less than tolerance thick on average (indeterminate volume).
+ */
+bool Manifold::Impl::IsVug() const {
+  const double volume = GetProperty(Property::Volume);
+  const double area = GetProperty(Property::SurfaceArea);
+  return volume < -area * bBox_.Scale() * relPrecision_;
 }
 
 double Manifold::Impl::GetProperty(Property prop) const {
@@ -297,26 +347,48 @@ void Manifold::Impl::CalculateCurvature(int gaussianIdx, int meanIdx) {
   ZoneScoped;
   if (IsEmpty()) return;
   if (gaussianIdx < 0 && meanIdx < 0) return;
-  Vec<double> vertMeanCurvature(NumVert(), 0);
-  Vec<double> vertGaussianCurvature(NumVert(), kTwoPi);
-  Vec<double> vertArea(NumVert(), 0);
-  Vec<double> degree(NumVert(), 0);
+  const size_t numHalfedge = halfedge_.size();
+  Vec<double> dihedral(meanIdx >= 0 ? numHalfedge : 0);
+  Vec<double> angle(gaussianIdx >= 0 ? numHalfedge : 0);
+  Vec<double> area3(NumTri());
   auto policy = autoPolicy(NumTri(), 1e4);
   for_each(policy, countAt(0_uz), countAt(NumTri()),
-           CurvatureAngles{vertMeanCurvature, vertGaussianCurvature, vertArea,
-                           degree, halfedge_, vertPos_, faceNormal_});
+           CurvatureAngles{dihedral, angle, area3, halfedge_, vertPos_,
+                           faceNormal_});
+
+  // Sequential, so each vertex sums its terms in the same order every time.
+  Vec<double> vertMeanCurvature(meanIdx >= 0 ? NumVert() : 0, 0);
+  Vec<double> vertGaussianCurvature(gaussianIdx >= 0 ? NumVert() : 0, kTwoPi);
+  Vec<double> vertArea(NumVert(), 0);
+  Vec<int> degree(NumVert(), 0);
+  for (size_t tri = 0; tri < NumTri(); ++tri) {
+    for (const int i : {0, 1, 2}) {
+      const size_t edge = 3 * tri + i;
+      const int startVert = halfedge_.Start(edge);
+      if (!dihedral.empty()) {
+        vertMeanCurvature[startVert] += dihedral[edge];
+        vertMeanCurvature[halfedge_.End(edge)] += dihedral[edge];
+      }
+      degree[startVert] += 1;
+      if (!angle.empty()) vertGaussianCurvature[startVert] -= angle[edge];
+      vertArea[startVert] += area3[tri];
+    }
+  }
   for_each_n(policy, countAt(0), NumVert(),
              [&vertMeanCurvature, &vertGaussianCurvature, &vertArea,
               &degree](const int vert) {
                const double factor = degree[vert] / (6 * vertArea[vert]);
-               vertMeanCurvature[vert] *= factor;
-               vertGaussianCurvature[vert] *= factor;
+               if (!vertMeanCurvature.empty())
+                 vertMeanCurvature[vert] *= factor;
+               if (!vertGaussianCurvature.empty())
+                 vertGaussianCurvature[vert] *= factor;
              });
 
   const int oldNumProp = NumProp();
   const int numProp = std::max(oldNumProp, std::max(gaussianIdx, meanIdx) + 1);
-  const Vec<double> oldProperties = properties_;
-  properties_ = Vec<double>(numProp * NumPropVert(), 0);
+  const size_t numPropVert = NumPropVert();
+  const Vec<double> oldProperties = std::move(properties_);
+  properties_ = Vec<double>(numProp * numPropVert, 0);
   numProp_ = numProp;
 
   Vec<uint8_t> counters(NumPropVert(), 0);
@@ -326,9 +398,8 @@ void Manifold::Impl::CalculateCurvature(int gaussianIdx, int meanIdx) {
       const int vert = halfedge_.Start(edge);
       const int propVert = halfedge_.Prop(edge);
 
-      auto old = std::atomic_exchange(
-          reinterpret_cast<std::atomic<uint8_t>*>(&counters[propVert]),
-          static_cast<uint8_t>(1));
+      auto old = AtomicRef<uint8_t>(counters[propVert])
+                     .exchange(static_cast<uint8_t>(1));
       if (old == 1) continue;
 
       for (int p = 0; p < oldNumProp; ++p) {
@@ -371,6 +442,7 @@ void Manifold::Impl::CalculateBBox() {
     // Decimated out of existence - early out.
     MakeEmpty(Error::NoError);
   }
+  epsilon_ = relPrecision_ * bBox_.Scale();
 }
 
 /**
@@ -424,6 +496,7 @@ struct MinDistanceRecorder {
 #endif
 
   void record(int triOther, int tri, double& minDistance) {
+    if (minDistance == 0.0) return;
     std::array<vec3, 3> p;
     std::array<vec3, 3> q;
 
@@ -442,19 +515,14 @@ struct MinDistanceRecorder {
 double Manifold::Impl::MinGap(const Manifold::Impl& other,
                               double searchLength) const {
   ZoneScoped;
-  Vec<Box> faceBoxOther;
-  Vec<uint32_t> faceMortonOther;
-
-  other.GetFaceBoxMorton(faceBoxOther, faceMortonOther);
-
-  transform(faceBoxOther.begin(), faceBoxOther.end(), faceBoxOther.begin(),
-            [searchLength](const Box& box) {
-              return Box(box.min - vec3(searchLength),
-                         box.max + vec3(searchLength));
-            });
-
+  // The collider already tracks each face's bounds after mesh transforms and
+  // edits. Expand them on demand instead of rebuilding boxes and Morton codes.
+  const auto query = [&other, searchLength](int tri) {
+    const Box box = other.collider_.GetLeafBox(tri);
+    return Box(box.min - vec3(searchLength), box.max + vec3(searchLength));
+  };
   MinDistanceRecorder recorder{*this, other};
-  collider_.Collisions<false>(recorder, faceBoxOther.cview(), false);
+  collider_.Collisions<false>(recorder, query, other.NumTri(), false);
   double minDistanceSquared =
       std::min(recorder.get(), searchLength * searchLength);
   return sqrt(minDistanceSquared);

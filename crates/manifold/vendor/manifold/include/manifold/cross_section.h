@@ -35,9 +35,8 @@ struct PathImpl;
 /**
  * @brief Two-dimensional cross sections guaranteed to be without
  * self-intersections, or overlaps between polygons (from construction onwards).
- * This class makes use of the
- * [Clipper2](http://www.angusj.com/clipper2/Docs/Overview.htm) library for
- * polygon clipping (boolean) and offsetting operations.
+ * Polygon clipping (boolean) and offsetting use Manifold's own robust
+ * floating-point predicates.
  */
 class CrossSection {
  public:
@@ -54,64 +53,23 @@ class CrossSection {
   CrossSection& operator=(CrossSection&&) noexcept;
   ///@}
 
-  // Adapted from Clipper2 docs:
-  // http://www.angusj.com/clipper2/Docs/Units/Clipper/Types/FillRule.htm
-  // (Copyright © 2010-2023 Angus Johnson)
-  /**
-   * Filling rules defining which polygon sub-regions are considered to be
-   * inside a given polygon, and which sub-regions will not (based on winding
-   * numbers). See the [Clipper2
-   * docs](http://www.angusj.com/clipper2/Docs/Units/Clipper/Types/FillRule.htm)
-   * for a detailed explaination with illusrations.
-   */
-  enum class FillRule {
-    EvenOdd,   ///< Only odd numbered sub-regions are filled.
-    NonZero,   ///< Only non-zero sub-regions are filled.
-    Positive,  ///< Only sub-regions with winding counts > 0 are filled.
-    Negative   ///< Only sub-regions with winding counts < 0 are filled.
-  };
-
-  // Adapted from Clipper2 docs:
-  // http://www.angusj.com/clipper2/Docs/Units/Clipper/Types/JoinType.htm
-  // (Copyright © 2010-2023 Angus Johnson)
   /**
    * Specifies the treatment of path/contour joins (corners) when offseting
-   * CrossSections. See the [Clipper2
-   * doc](http://www.angusj.com/clipper2/Docs/Units/Clipper/Types/JoinType.htm)
-   * for illustrations.
+   * CrossSections; alias of manifold::JoinType (see common.h), shared with the
+   * polygon offset implementation.
    */
-  enum class JoinType {
-    Square, /*!< Squaring is applied uniformly at all joins where the internal
-              join angle is less that 90 degrees. The squared edge will be at
-              exactly the offset distance from the join vertex. */
-    Round,  /*!< Rounding is applied to all joins that have convex external
-             angles, and it maintains the exact offset distance from the join
-             vertex. */
-    Miter,  /*!< There's a necessary limit to mitered joins (to avoid narrow
-             angled joins producing excessively long and narrow
-             [spikes](http://www.angusj.com/clipper2/Docs/Units/Clipper.Offset/Classes/ClipperOffset/Properties/MiterLimit.htm)).
-             So where mitered joins would exceed a given maximum miter distance
-             (relative to the offset distance), these are 'squared' instead. */
-    Bevel   /*!< Bevelled joins are similar to 'squared' joins except that
-             squaring won't occur at a fixed distance. While bevelled joins may
-             not be as pretty as squared joins, bevelling is much easier (ie
-             faster) than squaring. And perhaps this is why bevelling rather
-             than squaring is preferred in numerous graphics display formats
-             (including
-             [SVG](https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute/stroke-linejoin)
-             and
-             [PDF](https://helpx.adobe.com/indesign/using/applying-line-stroke-settings.html)
-             document formats). */
-  };
+  using JoinType = ::manifold::JoinType;
 
   /** @name Input & Output
    */
   ///@{
-  CrossSection(const SimplePolygon& contour,
-               FillRule fillrule = FillRule::Positive);
-  CrossSection(const Polygons& contours,
-               FillRule fillrule = FillRule::Positive);
+  CrossSection(const SimplePolygon& contour);
+  CrossSection(const Polygons& contours);
   CrossSection(const Rect& rect);
+  static CrossSection EvenOdd(const SimplePolygon& contour);
+  static CrossSection EvenOdd(const Polygons& contours);
+  static CrossSection NonZero(const SimplePolygon& contour);
+  static CrossSection NonZero(const Polygons& contours);
   Polygons ToPolygons() const;
   ///@}
 
@@ -120,9 +78,8 @@ class CrossSection {
    */
   ///@{
   std::vector<CrossSection> Decompose() const;
-  static CrossSection Compose(const std::vector<CrossSection>&);
   static CrossSection Square(const vec2 dims, bool center = false);
-  static CrossSection Circle(double radius, int circularSegments = 0);
+  static CrossSection Circle(double radius, CircularQuality quality = {});
   ///@}
 
   /** @name Information
@@ -134,6 +91,7 @@ class CrossSection {
   size_t NumContour() const;
   Rect Bounds() const;
   double Area() const;
+  std::vector<int> WindingNumber(const std::vector<vec2>& points) const;
   ///@}
 
   /** @name Transformation
@@ -141,14 +99,15 @@ class CrossSection {
   ///@{
   CrossSection Translate(const vec2 v) const;
   CrossSection Rotate(double degrees) const;
-  CrossSection Scale(const vec2 s) const;
-  CrossSection Mirror(const vec2 ax) const;
+  CrossSection Scale(const vec2 v) const;
+  CrossSection Mirror(const vec2 normal) const;
   CrossSection Transform(const mat2x3& m) const;
   CrossSection Warp(std::function<void(vec2&)> warpFunc) const;
   CrossSection WarpBatch(std::function<void(VecView<vec2>)> warpFunc) const;
-  CrossSection Simplify(double epsilon = 1e-6) const;
-  CrossSection Offset(double delta, JoinType jt = JoinType::Round,
-                      double miter_limit = 2.0, int circularSegments = 0) const;
+  CrossSection Simplify(double tolerance = 0) const;
+  CrossSection Offset(double delta, JoinType joinType = JoinType::Round,
+                      double miter_limit = 2.0,
+                      CircularQuality quality = {}) const;
   ///@}
 
   /** @name Boolean
@@ -171,13 +130,12 @@ class CrossSection {
   ///@{
   CrossSection Hull() const;
   static CrossSection Hull(const std::vector<CrossSection>& crossSections);
-  static CrossSection Hull(const SimplePolygon pts);
-  static CrossSection Hull(const Polygons polys);
+  static CrossSection Hull(const SimplePolygon& points);
+  static CrossSection Hull(const Polygons& polys);
   ///@}
 
  private:
-  mutable std::shared_ptr<std::mutex> pathsMutex_ =
-      std::make_shared<std::mutex>();
+  mutable std::mutex pathsMutex_;
   mutable std::shared_ptr<const PathImpl> paths_;
   mutable mat2x3 transform_ = la::identity;
   CrossSection(std::shared_ptr<const PathImpl> paths);

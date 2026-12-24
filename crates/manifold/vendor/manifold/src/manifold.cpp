@@ -13,11 +13,18 @@
 // limitations under the License.
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <string_view>
+#include <utility>
 
+#include "atomic_compat.h"
 #include "boolean3.h"
 #include "csg_tree.h"
 #include "execution_impl.h"
 #include "impl.h"
+#include "manifold/version.h"
 #include "parallel.h"
 #include "shared.h"
 
@@ -26,9 +33,42 @@ using namespace manifold;
 
 ExecutionParams manifoldParams;
 
-Manifold Halfspace(Box bBox, vec3 normal, double originOffset) {
-  normal = la::normalize(normal);
-  Manifold cutter = Manifold::Cube(vec3(2.0), true).Translate({1.0, 0.0, 0.0});
+// The unit normal of a plane, or nullopt for a zero or non-finite normal.
+// Dividing by the largest component first keeps the length from overflowing or
+// underflowing.
+std::optional<vec3> UnitNormal(vec3 normal) {
+  const vec3 scaled = normal / la::maxelem(la::abs(normal));
+  if (!la::all(la::isfinite(scaled))) return std::nullopt;
+  return la::normalize(scaled);
+}
+
+// Return the side containing the entire box, or zero when the plane is close
+// enough to require the normal Boolean path. The normal must be a unit vector.
+int BoxPlaneSide(Box box, vec3 normal, double originOffset, double epsilon) {
+  if (!(epsilon >= 0) || !std::isfinite(epsilon)) return 0;
+  double minProjection = 0;
+  double maxProjection = 0;
+  for (int axis = 0; axis < 3; ++axis) {
+    const double a = normal[axis] * box.min[axis];
+    const double b = normal[axis] * box.max[axis];
+    minProjection += std::min(a, b);
+    maxProjection += std::max(a, b);
+  }
+  if (!std::isfinite(minProjection) || !std::isfinite(maxProjection)) return 0;
+  // Leave two epsilon of headroom for projection roundoff; near-boundary
+  // planes continue through the Boolean path.
+  if (minProjection - originOffset > 2 * epsilon) return 1;
+  if (maxProjection - originOffset < -2 * epsilon) return -1;
+  return 0;
+}
+
+// The cutter carries relPrecision, so cutting keeps the source's precision.
+// The normal must be a unit vector.
+Manifold Halfspace(Box bBox, vec3 normal, double originOffset,
+                   double relPrecision) {
+  Manifold cutter = Manifold::Cube(vec3(2.0), true)
+                        .WithPrecision(relPrecision)
+                        .Translate({1.0, 0.0, 0.0});
   double size = la::length(bBox.Center() - normal * originOffset) +
                 0.5 * la::length(bBox.Size());
   cutter = cutter.Scale(vec3(size)).Translate({originOffset, 0.0, 0.0});
@@ -36,82 +76,111 @@ Manifold Halfspace(Box bBox, vec3 normal, double originOffset) {
   double zDeg = degrees(math::atan2(normal.y, normal.x));
   return cutter.Rotate(0.0, yDeg, zDeg);
 }
+
+// Property arrays are indexed with int, so their size must fit in one.
+bool PropertiesTooLarge(int64_t numProp, size_t numPropVert) {
+  return numProp * static_cast<int64_t>(numPropVert) >
+         std::numeric_limits<int>::max();
+}
+
+// Converts a requested division count to int. Counts this large are rejected
+// by Subdivide, so clamping only keeps the conversion defined.
+int ToDivisions(double divisions) {
+  return divisions < std::numeric_limits<int>::max()
+             ? static_cast<int>(divisions)
+             : std::numeric_limits<int>::max();
+}
 }  // namespace
 
 namespace manifold {
 
-static int circularSegments_ = DEFAULT_SEGMENTS;
-static double circularAngle_ = DEFAULT_ANGLE;
-static double circularEdgeLength_ = DEFAULT_LENGTH;
+std::array<int, 3> Version() {
+  return {MANIFOLD_VERSION_MAJOR, MANIFOLD_VERSION_MINOR,
+          MANIFOLD_VERSION_PATCH};
+}
 
-/**
- * Sets an angle constraint the default number of circular segments for the
- * CrossSection::Circle(), Manifold::Cylinder(), Manifold::Sphere(), and
- * Manifold::Revolve() constructors. The number of segments will be rounded up
- * to the nearest factor of four.
- *
- * @param angle The minimum angle in degrees between consecutive segments. The
- * angle will increase if the the segments hit the minimum edge length.
- * Default is 10 degrees.
- */
-void Quality::SetMinCircularAngle(double angle) {
-  if (angle <= 0) return;
-  circularAngle_ = angle;
+// Returns the {name, message} pair of an error status.
+static constexpr std::pair<const char*, const char*> ErrorStrings(
+    Manifold::Error error) {
+  using Error = Manifold::Error;
+  switch (error) {
+    case Error::NoError:
+      return {"NoError", "No error"};
+    case Error::NonFiniteVertex:
+      return {"NonFiniteVertex", "Non-finite vertex"};
+    case Error::NotManifold:
+      return {"NotManifold", "Not manifold"};
+    case Error::VertexOutOfBounds:
+      return {"VertexOutOfBounds", "Vertex index out of bounds"};
+    case Error::PropertiesWrongLength:
+      return {"PropertiesWrongLength", "Properties have wrong length"};
+    case Error::MissingPositionProperties:
+      return {"MissingPositionProperties",
+              "Fewer than three properties per vertex"};
+    case Error::MergeVectorsDifferentLengths:
+      return {"MergeVectorsDifferentLengths",
+              "Merge vectors have different lengths"};
+    case Error::MergeIndexOutOfBounds:
+      return {"MergeIndexOutOfBounds", "Merge index out of bounds"};
+    case Error::TransformWrongLength:
+      return {"TransformWrongLength", "Transform vector has wrong length"};
+    case Error::RunIndexWrongLength:
+      return {"RunIndexWrongLength", "Invalid run index vector"};
+    case Error::FaceIDWrongLength:
+      return {"FaceIDWrongLength", "Face ID vector has wrong length"};
+    case Error::InvalidConstruction:
+      return {"InvalidConstruction",
+              "Manifold constructed with invalid parameters"};
+    case Error::ResultTooLarge:
+      return {"ResultTooLarge", "Result exceeds maximum size"};
+    case Error::InvalidTangents:
+      return {"InvalidTangents", "Invalid halfedge tangents"};
+    case Error::Cancelled:
+      return {"Cancelled", "Operation cancelled"};
+  }
+  return {"UnknownError", "Unknown error"};
+}
+
+// The bindings and tests loop over 0..Cancelled, so Cancelled must be last.
+static_assert(
+    std::string_view(
+        ErrorStrings(static_cast<Manifold::Error>(
+                         static_cast<int>(Manifold::Error::Cancelled) + 1))
+            .first) == "UnknownError",
+    "Cancelled is no longer the last Manifold::Error: add the new value to "
+    "ManifoldError in the C bindings and move the Cancelled bound in the "
+    "binding and test loops and in this assert");
+
+const char* ErrorName(Manifold::Error error) {
+  return ErrorStrings(error).first;
+}
+
+const char* ToString(Manifold::Error error) {
+  return ErrorStrings(error).second;
 }
 
 /**
- * Sets a length constraint the default number of circular segments for the
- * CrossSection::Circle(), Manifold::Cylinder(), Manifold::Sphere(), and
- * Manifold::Revolve() constructors. The number of segments will be rounded up
- * to the nearest factor of four.
+ * Returns the number of segments a circle of this radius gets with these
+ * settings. A minAngle or minEdgeLength that is not positive (or is NaN) uses
+ * the member default instead.
  *
- * @param length The minimum length of segments. The length will
- * increase if the the segments hit the minimum angle. Default is 1.0.
+ * @param radius For a given radius of circle, determine how many segments
+ * there will be.
  */
-void Quality::SetMinCircularEdgeLength(double length) {
-  if (length <= 0) return;
-  circularEdgeLength_ = length;
-}
-
-/**
- * Sets the default number of circular segments for the
- * CrossSection::Circle(), Manifold::Cylinder(), Manifold::Sphere(), and
- * Manifold::Revolve() constructors. Overrides the edge length and angle
- * constraints and sets the number of segments to exactly this value.
- *
- * @param number Number of circular segments. Default is 0, meaning no
- * constraint is applied.
- */
-void Quality::SetCircularSegments(int number) {
-  if (number < 3 && number != 0) return;
-  circularSegments_ = number;
-}
-
-/**
- * Determine the result of the SetMinCircularAngle(),
- * SetMinCircularEdgeLength(), and SetCircularSegments() defaults.
- *
- * @param radius For a given radius of circle, determine how many default
- * segments there will be.
- */
-int Quality::GetCircularSegments(double radius) {
-  if (circularSegments_ > 0) return circularSegments_;
-  int nSegA = 360.0 / circularAngle_;
-  int nSegL = 2.0 * std::abs(radius) * kPi / circularEdgeLength_;
-  int nSeg = fmin(nSegA, nSegL) + 3;
+int CircularQuality::SegmentsFor(double radius) const {
+  if (segments > 2) return segments;
+  const CircularQuality kDefault;
+  const double angle = minAngle > 0 ? minAngle : kDefault.minAngle;
+  const double length =
+      minEdgeLength > 0 ? minEdgeLength : kDefault.minEdgeLength;
+  // Clamp in double before the truncating cast, which is undefined for a
+  // non-finite or huge radius, or a tiny angle.
+  const double nSegA = 360.0 / angle;
+  const double nSegL = 2.0 * std::abs(radius) * kPi / length;
+  const double kMaxSeg = std::numeric_limits<int>::max() - 3;
+  int nSeg = std::min(fmin(nSegA, nSegL), kMaxSeg) + 3;
   nSeg -= nSeg % 4;
   return std::max(nSeg, 4);
-}
-
-/**
- * Resets the circular construction parameters to their defaults if
- * SetMinCircularAngle, SetMinCircularEdgeLength, or SetCircularSegments have
- * been called.
- */
-void Quality::ResetToDefaults() {
-  circularSegments_ = DEFAULT_SEGMENTS;
-  circularAngle_ = DEFAULT_ANGLE;
-  circularEdgeLength_ = DEFAULT_LENGTH;
 }
 
 /**
@@ -123,10 +192,13 @@ Manifold::~Manifold() = default;
 Manifold::Manifold(Manifold&&) noexcept = default;
 Manifold& Manifold::operator=(Manifold&&) noexcept = default;
 
+// The defaulted move ops leave the source without a mutex, so the copy ops
+// below must handle a moved-from Manifold on either side.
 Manifold::Manifold(const Manifold& other) {
+  if (!other.pNodeMutex_) return;
   std::lock_guard<std::mutex> lock(*other.pNodeMutex_);
   pNode_ = other.pNode_;
-  std::atomic_store(&ctx_, std::atomic_load(&other.ctx_));
+  AtomicStoreShared(&ctx_, AtomicLoadShared(&other.ctx_));
 }
 
 Manifold::Manifold(std::shared_ptr<CsgNode> pNode) : pNode_(pNode) {}
@@ -152,23 +224,27 @@ Manifold Manifold::FromImpl(std::shared_ptr<Impl> pImpl) {
 
 Manifold& Manifold::operator=(const Manifold& other) {
   if (this != &other) {
+    if (!other.pNodeMutex_) return *this = Manifold(other);
+    if (!pNodeMutex_) pNodeMutex_ = std::make_shared<std::mutex>();
     std::scoped_lock lock(*pNodeMutex_, *other.pNodeMutex_);
     pNode_ = other.pNode_;
-    std::atomic_store(&ctx_, std::atomic_load(&other.ctx_));
+    AtomicStoreShared(&ctx_, AtomicLoadShared(&other.ctx_));
   }
   return *this;
 }
 
 /**
  * Returns a copy of this Manifold with the given ExecutionContext attached.
- * The attachment is consumed by the next eager op on the result (Status,
- * Refine family). Deferred ops produce a result with no attached ctx; raw
- * copy preserves the attachment. See ExecutionContext in common.h for the
- * full model.
+ * The attachment is consumed by the eager ops on the result (Status,
+ * WithPrecision, GetPrecision, the Refine family, Hull, MinkowskiSum /
+ * MinkowskiDifference). Every other op
+ * that returns a Manifold produces a result with no attached ctx. A raw copy
+ * preserves the attachment. See ExecutionContext in common.h for the full
+ * model.
  */
 Manifold Manifold::WithContext(const ExecutionContext& ctx) const {
   Manifold result = *this;
-  std::atomic_store(&result.ctx_, ctx.impl_);
+  AtomicStoreShared(&result.ctx_, ctx.impl_);
   return result;
 }
 
@@ -179,25 +255,24 @@ std::shared_ptr<CsgNode> Manifold::LoadPNode() const {
 
 CsgLeafNode& Manifold::GetCsgLeafNode(ExecutionContext::Impl* ctx) const {
   std::lock_guard<std::mutex> lock(*pNodeMutex_);
-  if (ctx != nullptr) {
-    // Reset counters to reflect this evaluation. For pre-evaluated leaf
-    // Manifolds, NumLeaves() returns 1 so totalBooleans is 0 — no work.
-    // This also prevents stale counters from a previous use of the same
-    // ctx. The cancel flag is intentionally NOT reset — sticky cancel is
-    // part of the documented API contract (see ExecutionContext in
-    // common.h).
-    const size_t leaves = pNode_->NumLeaves();
-    const int booleans = leaves > 0 ? static_cast<int>(leaves - 1) : 0;
-    // Reset numerators before denominators so a concurrent `Progress()`
-    // observer cannot see (old donePhases / new totalPhases), which could
-    // yield Progress > 1.0 transiently when a ctx is reused across evals.
-    ctx->doneBooleans.store(0, std::memory_order_relaxed);
-    ctx->donePhases.store(0, std::memory_order_relaxed);
-    ctx->totalBooleans.store(booleans, std::memory_order_relaxed);
-    ctx->totalPhases.store(booleans * kPhasesPerBoolean,
-                           std::memory_order_relaxed);
-  }
   if (pNode_->GetNodeType() != CsgNodeType::Leaf) {
+    // Reset the counters only when Booleans remain to evaluate. An evaluated
+    // op node counts as one leaf, so a call with no Boolean work leaves the
+    // ctx's progress from its last evaluation untouched. The cancel flag is
+    // never reset: sticky cancel is part of the documented API contract (see
+    // ExecutionContext in common.h).
+    const size_t leaves = ctx != nullptr ? pNode_->NumLeaves() : 0;
+    if (leaves > 1) {
+      const int booleans = static_cast<int>(leaves - 1);
+      // Reset numerators before denominators so a concurrent `Progress()`
+      // observer cannot see (old donePhases / new totalPhases), which could
+      // yield Progress > 1.0 transiently when a ctx is reused across evals.
+      ctx->doneBooleans.store(0, std::memory_order_relaxed);
+      ctx->donePhases.store(0, std::memory_order_relaxed);
+      ctx->totalBooleans.store(booleans, std::memory_order_relaxed);
+      ctx->totalPhases.store(booleans * kPhasesPerBoolean,
+                             std::memory_order_relaxed);
+    }
     pNode_ = pNode_->ToLeafNode(ctx);
   }
   return *std::static_pointer_cast<CsgLeafNode>(pNode_);
@@ -206,13 +281,20 @@ CsgLeafNode& Manifold::GetCsgLeafNode(ExecutionContext::Impl* ctx) const {
 /**
  * Convert a MeshGL into a Manifold, retaining its properties and merging only
  * the positions according to the merge vectors. Will return an empty Manifold
- * and set an Error Status if the result is not an oriented 2-manifold. Will
- * collapse degenerate triangles and unnecessary vertices.
+ * and set an Error Status if the result is not an oriented 2-manifold.
+ * Triangles with a repeated vertex after merging are dropped. Other degenerate
+ * triangles are kept. Use RemoveDegenerates() to collapse them.
  *
  * All fields are read, making this structure suitable for a lossless round-trip
  * of data from GetMeshGL. For multi-material input, use ReserveIDs to set a
  * unique originalID for each material, and sort the materials into triangle
  * runs.
+ *
+ * The result has relative precision kDefaultRelativePrecision. Precision is
+ * not stored in the mesh, so use WithPrecision() to change it after ingest.
+ *
+ * The conversion runs in this constructor, so it cannot be cancelled or report
+ * progress. Use ExecutionContext::FromMeshGL for that.
  *
  * @param meshGL The input MeshGL.
  */
@@ -220,15 +302,22 @@ Manifold::Manifold(const MeshGL& meshGL)
     : pNode_(std::make_shared<CsgLeafNode>(std::make_shared<Impl>(meshGL))) {}
 
 /**
- * Convert a MeshGL into a Manifold, retaining its properties and merging only
+ * Convert a MeshGL64 into a Manifold, retaining its properties and merging only
  * the positions according to the merge vectors. Will return an empty Manifold
- * and set an Error Status if the result is not an oriented 2-manifold. Will
- * collapse degenerate triangles and unnecessary vertices.
+ * and set an Error Status if the result is not an oriented 2-manifold.
+ * Triangles with a repeated vertex after merging are dropped. Other degenerate
+ * triangles are kept. Use RemoveDegenerates() to collapse them.
  *
  * All fields are read, making this structure suitable for a lossless round-trip
- * of data from GetMeshGL. For multi-material input, use ReserveIDs to set a
+ * of data from GetMeshGL64. For multi-material input, use ReserveIDs to set a
  * unique originalID for each material, and sort the materials into triangle
  * runs.
+ *
+ * The result has relative precision kMinRelativePrecision. Precision is not
+ * stored in the mesh, so use WithPrecision() to change it after ingest.
+ *
+ * The conversion runs in this constructor, so it cannot be cancelled or report
+ * progress. Use ExecutionContext::FromMeshGL for that.
  *
  * @param meshGL64 The input MeshGL64.
  */
@@ -241,25 +330,18 @@ Manifold::Manifold(const MeshGL64& meshGL64)
  * that may have been input. It also includes relations to all the input meshes
  * that form a part of this result and the transforms applied to each.
  *
- * @param normalIdx If this manifold has properties corresponding to normal
- * vectors, you can specify the first of the three consecutive property channels
- * forming the (x, y, z) normals, which will cause this output MeshGL to
- * automatically update these normals according to the applied transforms and
- * front/back side. normalIdx + 3 must be <= numProp, and all original meshes
- * must use the same channels for their normals. Default is -1: if
- * `CalculateNormals()` recorded normals at the standard slot, that slot is
- * used automatically; otherwise no normals are applied. If normals are
- * selected, the runTransform matrices will be removed from the output, to
- * avoid them being double-applied when round-tripped.
- * Passing a non-negative `normalIdx` is the legacy interface from before
- * `CalculateNormals` recorded the slot on the Manifold itself; prefer the
- * no-arg form after `CalculateNormals(0)`. The explicit-idx path will be
- * removed in a future release.
+ * For each run that records normals (runFlags bit 1), the first three extra
+ * property channels contain world-frame normals. Non-original results
+ * normalize them for graphics output. Their run transforms are retained as
+ * metadata and must not be applied again to the normal channels.
+ *
+ * Unflagged values in those channels are ordinary properties. To have normals
+ * follow transforms, calculate them on every operand or import a MeshGL with
+ * runFlags bit 1 set.
  */
-MeshGL Manifold::GetMeshGL(int normalIdx) const {
+MeshGL Manifold::GetMeshGL() const {
   const Impl& impl = *GetCsgLeafNode().GetImpl();
-  if (normalIdx < 0 && impl.AllHaveNormals()) normalIdx = 0;
-  return GetMeshGLImpl<float, uint32_t>(impl, normalIdx);
+  return GetMeshGLImpl<float, uint32_t>(impl);
 }
 
 /**
@@ -268,23 +350,18 @@ MeshGL Manifold::GetMeshGL(int normalIdx) const {
  * that may have been input. It also includes relations to all the input meshes
  * that form a part of this result and the transforms applied to each.
  *
- * @param normalIdx If this manifold has properties corresponding to normal
- * vectors, you can specify the first of the three consecutive property channels
- * forming the (x, y, z) normals, which will cause this output MeshGL to
- * automatically update these normals according to the applied transforms and
- * front/back side. normalIdx + 3 must be <= numProp, and all original meshes
- * must use the same channels for their normals. Default is -1: if
- * `CalculateNormals()` recorded normals at the standard slot, that slot is
- * used automatically; otherwise no normals are applied. If normals are
- * selected, the runTransform matrices will be removed from the output, to
- * avoid them being double-applied when round-tripped.
- * Same deprecation note as `GetMeshGL`: prefer the no-arg form after
- * `CalculateNormals(0)`.
+ * For each run that records normals (runFlags bit 1), the first three extra
+ * property channels contain world-frame normals. Non-original results
+ * normalize them for graphics output. Their run transforms are retained as
+ * metadata and must not be applied again to the normal channels.
+ *
+ * Unflagged values in those channels are ordinary properties. To have normals
+ * follow transforms, calculate them on every operand or import a MeshGL with
+ * runFlags bit 1 set.
  */
-MeshGL64 Manifold::GetMeshGL64(int normalIdx) const {
+MeshGL64 Manifold::GetMeshGL64() const {
   const Impl& impl = *GetCsgLeafNode().GetImpl();
-  if (normalIdx < 0 && impl.AllHaveNormals()) normalIdx = 0;
-  return GetMeshGLImpl<double, uint64_t>(impl, normalIdx);
+  return GetMeshGLImpl<double, uint64_t>(impl);
 }
 
 /**
@@ -292,10 +369,14 @@ MeshGL64 Manifold::GetMeshGL64(int normalIdx) const {
  */
 bool Manifold::IsEmpty() const { return GetCsgLeafNode().GetImpl()->IsEmpty(); }
 /**
- * Returns the reason for an input Mesh producing an empty Manifold. This Status
- * will carry on through operations like NaN propogation, ensuring an errored
- * mesh doesn't get mysteriously lost. Empty meshes may still show
- * NoError, for instance the intersection of non-overlapping meshes.
+ * Returns the error status of this Manifold. This is the way to check for
+ * errors, since the library reports them only through this status. A failed
+ * constructor or operation always gives an empty Manifold, and its status
+ * carries on through later operations like NaN propagation, so an error
+ * doesn't get mysteriously lost. Invalid parameters, such as a non-finite or
+ * negative size, give InvalidConstruction. Empty Manifolds may still show
+ * NoError: empty input gives empty output with no error, as does the
+ * intersection of non-overlapping meshes.
  */
 Manifold::Error Manifold::Status() const {
   // Routes through any attached ExecutionContext (see WithContext). The
@@ -303,7 +384,7 @@ Manifold::Error Manifold::Status() const {
   // expression -- through the lazy eval inside GetCsgLeafNode -- so a
   // concurrent op= reseating ctx_ on this Manifold can't free the Impl out
   // from under us.
-  return GetCsgLeafNode(std::atomic_load(&ctx_).get()).GetImpl()->status_;
+  return GetCsgLeafNode(AtomicLoadShared(&ctx_).get()).GetImpl()->status_;
 }
 /**
  * The number of vertices in the Manifold.
@@ -342,67 +423,79 @@ size_t Manifold::NumPropVert() const {
 Box Manifold::BoundingBox() const { return GetCsgLeafNode().GetImpl()->bBox_; }
 
 /**
- * Returns the epsilon value of this Manifold's vertices, which tracks the
- * approximate rounding error over all the transforms and operations that have
- * led to this state. This is the value of &epsilon; defining
+ * Returns the epsilon value of this Manifold's vertices: its relative
+ * precision times its bounding box scale, or -1 if it is empty. This is the
+ * value of &epsilon; defining
  * [&epsilon;-valid](https://github.com/elalish/manifold/wiki/Manifold-Library#definition-of-%CE%B5-valid).
  */
 double Manifold::GetEpsilon() const {
-  return GetCsgLeafNode().GetImpl()->epsilon_;
+  const auto impl = GetCsgLeafNode().GetImpl();
+  return impl->IsEmpty() ? -1 : impl->epsilon_;
 }
 
 /**
- * Returns the tolerance value of this Manifold. Triangles that are coplanar
- * within tolerance tend to be merged and edges shorter than tolerance tend to
- * be collapsed.
+ * Evaluates this Manifold and returns it with the given relative precision,
+ * which defines what counts as coplanar or degenerate. The geometry is not
+ * recomputed: the precision applies only to later operations. Booleans and
+ * other operations on several Manifolds use the smallest precision among their
+ * non-empty inputs.
+ *
+ * @param relPrecision The relative precision. 0, negative values, NaN and
+ * infinity give kDefaultRelativePrecision, even for a Manifold made from
+ * MeshGL64. Positive values below
+ * kMinRelativePrecision are raised to it, so pass kMinRelativePrecision for the
+ * finest.
  */
-double Manifold::GetTolerance() const {
-  return GetCsgLeafNode().GetImpl()->tolerance_;
+Manifold Manifold::WithPrecision(double relPrecision) const {
+  relPrecision = relPrecision > 0 && std::isfinite(relPrecision)
+                     ? std::max(kMinRelativePrecision, relPrecision)
+                     : kDefaultRelativePrecision;
+  return Manifold(GetCsgLeafNode(AtomicLoadShared(&ctx_).get())
+                      .WithPrecision(relPrecision));
 }
 
 /**
- * Return a copy of the manifold with the set tolerance value.
- * This performs mesh simplification when the tolerance value is increased.
+ * Returns the relative precision of this Manifold. A Manifold made from
+ * MeshGL or built by a factory such as Cube(), Extrude(), LevelSet() or Hull()
+ * of points has kDefaultRelativePrecision. One made from MeshGL64 or by
+ * ReadOBJ() has kMinRelativePrecision. WithPrecision() sets it, other
+ * operations on one Manifold keep it, and operations on several take the
+ * smallest among their non-empty inputs. An empty Boolean or Minkowski result
+ * takes the smallest among all its inputs.
  */
-Manifold Manifold::SetTolerance(double tolerance) const {
-  auto leafImpl = GetCsgLeafNode().GetImpl();
-  if (leafImpl->status_ != Error::NoError)
-    return PropagateStatus(leafImpl->status_);
-  auto impl = std::make_shared<Impl>(*leafImpl);
-  if (tolerance > impl->tolerance_) {
-    impl->tolerance_ = tolerance;
-    impl->SetNormalsAndCoplanar();
-    impl->SimplifyTopology();
-    impl->SortGeometry();
-  } else {
-    // for reducing tolerance, we need to make sure it is still at least
-    // equal to epsilon.
-    impl->tolerance_ = std::max(impl->epsilon_, tolerance);
-  }
-  return Manifold(impl);
+double Manifold::GetPrecision() const {
+  return GetCsgLeafNode(AtomicLoadShared(&ctx_).get()).RelPrecision();
 }
 
 /**
- * Return a copy of the manifold simplified to the given tolerance, but with its
- * actual tolerance value unchanged. If the tolerance is not given or is less
- * than the current tolerance, the current tolerance is used for simplification.
- * The result will contain a subset of the original verts and all surfaces will
- * have moved by less than tolerance.
+ * Return a simplified copy of the manifold. The tolerance controls the local
+ * error when collapsing edges, measured relative to nearby face planes.
+ * Simplification tends to remove features thinner than the tolerance.
+ * @param tolerance Simplification tolerance, lower-bounded by the manifold's
+ * epsilon. NaN is treated as 0.
  */
 Manifold Manifold::Simplify(double tolerance) const {
   auto leafImpl = GetCsgLeafNode().GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
   auto impl = std::make_shared<Impl>(*leafImpl);
-  const double oldTolerance = impl->tolerance_;
-  if (tolerance == 0) tolerance = oldTolerance;
-  if (tolerance > oldTolerance) {
-    impl->tolerance_ = tolerance;
-    impl->SetNormalsAndCoplanar();
-  }
-  impl->SimplifyTopology();
+  impl->RemoveDegenerates();
+  impl->Decimate(tolerance);
   impl->SortGeometry();
-  impl->tolerance_ = oldTolerance;
+  return Manifold(impl);
+}
+
+/**
+ * Returns a copy of the manifold with all degenerate triangles removed, as well
+ * as collapsing coplanar edges that are not important boundaries.
+ */
+Manifold Manifold::RemoveDegenerates() const {
+  auto leafImpl = GetCsgLeafNode().GetImpl();
+  if (leafImpl->status_ != Error::NoError)
+    return PropagateStatus(leafImpl->status_);
+  auto impl = std::make_shared<Impl>(*leafImpl);
+  impl->RemoveDegenerates();
+  impl->SortGeometry();
   return Manifold(impl);
 }
 
@@ -424,7 +517,8 @@ double Manifold::SurfaceArea() const {
 }
 
 /**
- * Returns the volume of the manifold.
+ * Returns the volume of the manifold. Negative volume is considered a class of
+ * overlapped geometry and should be avoided as much as self-intersection.
  */
 double Manifold::Volume() const {
   return GetCsgLeafNode().GetImpl()->GetProperty(Impl::Property::Volume);
@@ -433,7 +527,9 @@ double Manifold::Volume() const {
 /**
  * If this mesh is an original, this returns its meshID that can be referenced
  * by product manifolds' MeshRelation. If this manifold is a product, this
- * returns -1.
+ * returns -1. The ID 0 is special, indicating this ID is not unique to this
+ * object. ID 0 is the default, allowing maximum simplification of coplanar
+ * faces.
  */
 int Manifold::OriginalID() const {
   return GetCsgLeafNode().GetImpl()->meshRelation_.originalID;
@@ -444,15 +540,22 @@ int Manifold::OriginalID() const {
  * and this new Manifold is marked an original. It also recreates faces
  * - these don't get joined at boundaries where originalID changes, so the
  * reset may allow triangles of flat faces to be further collapsed with
- * Simplify().
+ * RemoveDegenerates().
+ *
+ * If only some of the input recorded normals, the result keeps two runs with
+ * this ID, one for the triangles with normals and one for the rest.
+ *
+ * @param id The ID to assign to this manifold. If negative (the default), a new
+ * ID is assigned. Use zero to match all default-constructed manifolds, thus not
+ * keeping track of the joints between input manifolds.
  */
-Manifold Manifold::AsOriginal() const {
+Manifold Manifold::AsOriginal(int id) const {
   auto oldImpl = GetCsgLeafNode().GetImpl();
   if (oldImpl->status_ != Error::NoError)
     return PropagateStatus(oldImpl->status_);
   auto newImpl = std::make_shared<Impl>(*oldImpl);
-  newImpl->InitializeOriginal();
-  newImpl->SetNormalsAndCoplanar();
+  newImpl->InitializeOriginal(id);
+  newImpl->SetFaceAndVertNormals();
   return Manifold(std::make_shared<CsgLeafNode>(newImpl));
 }
 
@@ -468,19 +571,50 @@ uint32_t Manifold::ReserveIDs(uint32_t n) {
 /**
  * The triangle normal vectors are saved over the course of operations rather
  * than recalculated to avoid rounding error. This checks that triangles still
- * match their normal vectors within Precision().
+ * match their normal vectors within GetEpsilon().
  */
 bool Manifold::MatchesTriNormals() const {
-  return GetCsgLeafNode().GetImpl()->MatchesTriNormals();
+  const auto impl = GetCsgLeafNode().GetImpl();
+  return impl->MatchesTriNormals(impl->epsilon_, /*checkFlat=*/true);
 }
 
 /**
- * The number of triangles that are colinear within Precision(). This library
+ * Returns true if properties are shared everywhere except across mesh
+ * boundaries. This is not true in general, but only because an input mesh may
+ * have property discontinuities. For simple input meshes where properties are
+ * 1:1 with verts, this HasSimpleProps condition should still be true after any
+ * combination of boolean operations and simplifications. CalculateNormals()
+ * will cause this to be false anytime the mesh contains a sharp edge.
+ */
+bool Manifold::HasSimpleProps() const {
+  return GetCsgLeafNode().GetImpl()->HasSimpleProps();
+}
+
+/**
+ * The number of triangles that are colinear within GetEpsilon(). This library
  * attempts to remove all of these, but it cannot always remove all of them
  * without changing the mesh by too much.
  */
 size_t Manifold::NumDegenerateTris() const {
   return GetCsgLeafNode().GetImpl()->NumDegenerateTris();
+}
+
+/**
+ * Converts triangle IDs to face IDs. This enables RelatedGL to work by
+ * providing a mapping back to the original input triangles. It is not a good
+ * idea to use generally because by making unique faceIDs, it prevents
+ * collapsing coplanar edges.
+ */
+Manifold Manifold::TriID2FaceID() const {
+  auto oldImpl = GetCsgLeafNode().GetImpl();
+  if (oldImpl->status_ != Error::NoError)
+    return PropagateStatus(oldImpl->status_);
+  auto newImpl = std::make_shared<Impl>(*oldImpl);
+
+  auto& triRef = newImpl->meshRelation_.triRef;
+  for_each_n(autoPolicy(triRef.size()), triRef.begin(), triRef.size(),
+             [&](TriRef& ref) { ref.faceID = ref.triID; });
+  return Manifold(newImpl);
 }
 
 /**
@@ -540,21 +674,22 @@ Manifold Manifold::Transform(const mat3x4& m) const {
 
 /**
  * Mirror this Manifold over the plane described by the unit form of the given
- * normal vector. If the length of the normal is zero, an empty Manifold is
- * returned. This operation can be chained. Transforms are combined and applied
- * lazily.
+ * normal vector. A zero normal, or one with a non-finite component, gives
+ * InvalidConstruction unless this Manifold already has an error. This operation
+ * can be chained. Transforms are combined and applied lazily.
  *
  * @param normal The normal vector of the plane to be mirrored over
  */
 Manifold Manifold::Mirror(vec3 normal) const {
-  auto leafImpl = GetCsgLeafNode().GetImpl();
-  if (leafImpl->status_ != Error::NoError)
-    return PropagateStatus(leafImpl->status_);
-  if (la::length(normal) == 0.) {
-    return Manifold();
+  const std::optional<vec3> n = UnitNormal(normal);
+  if (!n) {
+    // An invalid normal must not hide an existing error. Valid mirrors stay
+    // deferred, and Impl::Transform propagates errors.
+    const Error status = GetCsgLeafNode().GetImpl()->status_;
+    return PropagateStatus(
+        status != Error::NoError ? status : Error::InvalidConstruction);
   }
-  auto n = la::normalize(normal);
-  auto m = mat3x4(mat3(la::identity) - 2.0 * la::outerprod(n, n), vec3());
+  auto m = mat3x4(mat3(la::identity) - 2.0 * la::outerprod(*n, *n), vec3());
   return Manifold(LoadPNode()->Transform(m));
 }
 
@@ -565,10 +700,11 @@ Manifold Manifold::Mirror(vec3 normal) const {
  * that is not checked here, so it is up to the user to choose their function
  * with discretion.
  *
- * Any normals recording set by `CalculateNormals()` is preserved across the
- * Warp, but the stored values reflect the pre-warp surface and may no longer
- * match the new geometry. Re-call `CalculateNormals()` if accurate normals
- * matter after a non-rigid warp.
+ * Clears smoothing tangents and the recorded-normal flags. All property
+ * values, including previous normals, are preserved; those normals may no
+ * longer match the warped surface.
+ * Re-call `CalculateNormals()` and `SmoothByNormals()` to smooth the new
+ * geometry, or use `Transform()` to preserve smoothing under an affine change.
  *
  * @param warpFunc A function that modifies a given vertex position.
  */
@@ -585,9 +721,9 @@ Manifold Manifold::Warp(std::function<void(vec3&)> warpFunc) const {
  * Same as Manifold::Warp but calls warpFunc with
  * a VecView which is roughly equivalent to std::span
  * pointing to all vec3 elements to be modified in-place. Like Warp, this
- * preserves any normals recording without updating the stored values;
- * re-call `CalculateNormals()` if accurate normals matter after a non-rigid
- * warp.
+ * clears smoothing tangents and recorded-normal flags while preserving all
+ * property values. Re-call `CalculateNormals()` and `SmoothByNormals()` to
+ * smooth the new geometry.
  *
  * @param warpFunc A function that modifies multiple vertex positions.
  */
@@ -610,9 +746,10 @@ Manifold Manifold::WarpBatch(
  *
  * If propFunc is a nullptr, this function will just set the channel to zeroes.
  *
- * Any normals recording set by `CalculateNormals()` is preserved. If the new
- * properties overwrite slot 0..2 with non-normal data, the recording becomes
- * stale; re-call `CalculateNormals()` (or use a numProp < 3 call followed by
+ * Any normals recording set by `CalculateNormals()` is preserved if numProp is
+ * at least 3, and dropped otherwise. If the new properties overwrite slot 0..2
+ * with non-normal data, the recording becomes stale; re-call
+ * `CalculateNormals()` (or use a numProp < 3 call followed by
  * CalculateNormals) to reset.
  *
  * @param numProp The new number of properties per vertex.
@@ -625,35 +762,38 @@ Manifold Manifold::SetProperties(
   auto leafImpl = GetCsgLeafNode().GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
+  if (numProp < 0) return Invalid();
+  if (PropertiesTooLarge(numProp, leafImpl->NumPropVert()))
+    return PropagateStatus(Error::ResultTooLarge);
   auto pImpl = std::make_shared<Impl>(*leafImpl);
   const int oldNumProp = NumProp();
-  const Vec<double> oldProperties = pImpl->properties_;
+  const Vec<double> oldProperties = std::move(pImpl->properties_);
 
   if (numProp == 0) {
     pImpl->properties_.clear();
   } else {
     pImpl->properties_ = Vec<double>(numProp * NumPropVert(), 0);
-    for_each_n(
-        propFunc == nullptr ? ExecutionPolicy::Par : ExecutionPolicy::Seq,
-        countAt(0), NumTri(), [&](int tri) {
-          for (int i : {0, 1, 2}) {
-            const int edge = 3 * tri + i;
-            const int vert = pImpl->halfedge_.Start(edge);
-            const int propVert = pImpl->halfedge_.Prop(edge);
-            if (propFunc == nullptr) {
-              for (int p = 0; p < numProp; ++p) {
-                pImpl->properties_[numProp * propVert + p] = 0;
-              }
-            } else {
-              propFunc(&pImpl->properties_[numProp * propVert],
-                       pImpl->vertPos_[vert],
-                       oldProperties.data() + oldNumProp * propVert);
-            }
-          }
-        });
+    if (propFunc != nullptr) {
+      for_each_n(ExecutionPolicy::Seq, countAt(0), NumTri(), [&](int tri) {
+        for (int i : {0, 1, 2}) {
+          const int edge = 3 * tri + i;
+          const int vert = pImpl->halfedge_.Start(edge);
+          const int propVert = pImpl->halfedge_.Prop(edge);
+          propFunc(&pImpl->properties_[numProp * propVert],
+                   pImpl->vertPos_[vert],
+                   oldProperties.data() + oldNumProp * propVert);
+        }
+      });
+    }
   }
 
   pImpl->numProp_ = numProp;
+  // Normals need slots 0..2, so with fewer channels the recording is dropped.
+  if (numProp < 3) {
+    for (auto& m : pImpl->meshRelation_.meshIDtransform) {
+      m.second.hasNormals = false;
+    }
+  }
   return Manifold(std::make_shared<CsgLeafNode>(pImpl));
 }
 
@@ -677,6 +817,9 @@ Manifold Manifold::CalculateCurvature(int gaussianIdx, int meanIdx) const {
   auto leafImpl = GetCsgLeafNode().GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
+  if (PropertiesTooLarge(std::max(gaussianIdx, meanIdx) + int64_t(1),
+                         leafImpl->NumPropVert()))
+    return PropagateStatus(Error::ResultTooLarge);
   auto pImpl = std::make_shared<Impl>(*leafImpl);
   pImpl->CalculateCurvature(gaussianIdx, meanIdx);
   return Manifold(std::make_shared<CsgLeafNode>(pImpl));
@@ -686,34 +829,30 @@ Manifold Manifold::CalculateCurvature(int gaussianIdx, int meanIdx) const {
  * Fills in vertex properties for normal vectors, calculated from the mesh
  * geometry.
  *
- * @param normalIdx The property channel in which to store the X values of the
- * normals. The X, Y, and Z channels will be sequential. The property set will
- * be automatically expanded such that NumProp will be at least normalIdx + 3.
- * Default is 0, the standard slot (MeshGL channels 3, 4, 5); the Manifold
- * records the recording per-meshID in that case so subsequent `GetMeshGL()` /
- * `GetMeshGL64()` without an explicit normalIdx will return world-frame
- * normals and mark each output run via runFlags bit 1. Non-zero values are
- * retained for compatibility and will not be supported in a future release.
+ * Normals are stored in the first three extra property channels (MeshGL
+ * channels 3, 4, 5). The Manifold records them per mesh ID so subsequent
+ * `GetMeshGL()` and `GetMeshGL64()` return world-frame normals and mark each
+ * output run via runFlags bit 1.
+ *
+ * Normals written with `SetProperties()` are not recorded. Call this method on
+ * every operand before a transform when those values must follow the geometry.
  *
  * @param minSharpAngle Any edges with angles greater than this value will
  * remain sharp, getting different normal vector properties on each side of the
- * edge. By default, no edges are sharp and all normals are shared. With a value
- * of zero, the model is faceted and all normals match their triangle normals,
- * but in this case it would be better not to calculate normals at all.
+ * edge. Default is 52.5 degrees. With a value of zero, the model is faceted
+ * and all normals match their triangle normals, but in this case it would be
+ * better not to calculate normals at all.
  */
-Manifold Manifold::CalculateNormals(int normalIdx, double minSharpAngle) const {
+Manifold Manifold::CalculateNormals(double minSharpAngle) const {
   auto leafImpl = GetCsgLeafNode().GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
+  if (PropertiesTooLarge(3, leafImpl->NumPropVert()))
+    return PropagateStatus(Error::ResultTooLarge);
   auto pImpl = std::make_shared<Impl>(*leafImpl);
-  pImpl->SetNormals(normalIdx, minSharpAngle);
-  // Mark per-meshID hasNormals so GetMeshGL(-1) can auto-substitute slot 0 on
-  // export. Restricted to the standard slot since a non-zero slot would be
-  // ambiguous when round-tripping through MeshGL.
-  if (normalIdx == 0) {
-    for (auto& m : pImpl->meshRelation_.meshIDtransform) {
-      m.second.hasNormals = true;
-    }
+  pImpl->SetNormals(minSharpAngle);
+  for (auto& m : pImpl->meshRelation_.meshIDtransform) {
+    m.second.hasNormals = true;
   }
   return Manifold(std::make_shared<CsgLeafNode>(pImpl));
 }
@@ -722,52 +861,20 @@ Manifold Manifold::CalculateNormals(int normalIdx, double minSharpAngle) const {
  * Smooths out the Manifold by filling in the halfedgeTangent vectors. The
  * geometry will remain unchanged until Refine, RefineToLength, or
  * RefineToTolerance is called to interpolate the surface. This version uses the
- * supplied vertex normal properties to define the tangent vectors. Zero-length
+ * standard vertex normal properties to define the tangent vectors. Zero-length
  * normals are considered missing and will defer to their neighboring normals
  * instead. If all normals are missing, the vertex pseudonormal will be used.
  *
- * @param normalIdx The first property channel of the normals. NumProp must be
- * at least normalIdx + 3. Any vertex where multiple normals exist and don't
- * agree will result in a sharp edge. Default is 0, the standard slot.
- * Non-zero values are retained for compatibility and will not be supported in
- * a future release.
+ * Fewer than three properties count as missing normals. Any vertex where
+ * multiple normals exist and don't agree will result in a sharp edge.
  */
-Manifold Manifold::SmoothByNormals(int normalIdx) const {
+Manifold Manifold::SmoothByNormals() const {
   auto leafImpl = GetCsgLeafNode().GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
   auto pImpl = std::make_shared<Impl>(*leafImpl);
   if (!IsEmpty()) {
-    pImpl->CreateTangents(normalIdx);
-  }
-  return Manifold(std::make_shared<CsgLeafNode>(pImpl));
-}
-
-/**
- * Smooths out the Manifold by filling in the halfedgeTangent vectors. The
- * geometry will remain unchanged until Refine, RefineToLength, or
- * RefineToTolerance is called to interpolate the surface. This version uses the
- * geometry of the triangles and pseudo-normals to define the tangent vectors.
- * Faces of two coplanar triangles will be marked as quads, while faces with
- * three or more will be flat.
- *
- * @param minSharpAngle degrees, default 52.5. Any edges with angles greater
- * than this value will remain sharp. The rest will be smoothed to G1
- * continuity. With a value of zero, the model is faceted, but in this case
- * there is no point in smoothing.
- *
- * @param minSmoothness range: 0 - 1, default 0. The smoothness applied to sharp
- * angles. The default gives a hard edge, while values > 0 will give a small
- * fillet on these sharp edges. A value of 1 is equivalent to a minSharpAngle of
- * 180 - all edges will be smooth.
- */
-Manifold Manifold::SmoothOut(double minSharpAngle, double minSmoothness) const {
-  auto leafImpl = GetCsgLeafNode().GetImpl();
-  if (leafImpl->status_ != Error::NoError)
-    return PropagateStatus(leafImpl->status_);
-  auto pImpl = std::make_shared<Impl>(*leafImpl);
-  if (!IsEmpty()) {
-    pImpl->CreateTangents(pImpl->SharpenEdges(minSharpAngle, minSmoothness));
+    pImpl->CreateTangents();
   }
   return Manifold(std::make_shared<CsgLeafNode>(pImpl));
 }
@@ -777,7 +884,7 @@ Manifold Manifold::SmoothOut(double minSharpAngle, double minSmoothness) const {
  * instance, with n = 2, each triangle will be split into 4 triangles. Quads
  * will ignore their interior triangle bisector. These will all be coplanar (and
  * will not be immediately collapsed) unless the Mesh/Manifold has
- * halfedgeTangents specified (e.g. from the Smooth() constructor), in which
+ * halfedgeTangents specified (e.g. from SmoothByNormals()), in which
  * case the new vertices will be moved to the interpolated surface according to
  * their barycentric coordinates. Any normals recording set by
  * `CalculateNormals()` is preserved; the new verts get linearly-interpolated
@@ -786,7 +893,7 @@ Manifold Manifold::SmoothOut(double minSharpAngle, double minSmoothness) const {
  * @param n The number of pieces to split every edge into. Must be > 1.
  */
 Manifold Manifold::Refine(int n) const {
-  auto ctx = std::atomic_load(&ctx_);
+  auto ctx = AtomicLoadShared(&ctx_);
   auto leafImpl = GetCsgLeafNode(ctx.get()).GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
@@ -801,24 +908,26 @@ Manifold Manifold::Refine(int n) const {
  * Increase the density of the mesh by splitting each edge into pieces of
  * roughly the input length. Interior verts are added to keep the rest of the
  * triangulation edges also of roughly the same length. If halfedgeTangents are
- * present (e.g. from the Smooth() constructor), the new vertices will be moved
+ * present (e.g. from SmoothByNormals()), the new vertices will be moved
  * to the interpolated surface according to their barycentric coordinates. Quads
  * will ignore their interior triangle bisector. Any normals recording set by
  * `CalculateNormals()` is preserved; the new verts get linearly-interpolated
  * normals, which are less precise than recomputed ones but still meaningful.
  *
- * @param length The length that edges will be broken down to.
+ * @param length The length that edges will be broken down to. Its sign is
+ * ignored, and zero or NaN is an error.
  */
 Manifold Manifold::RefineToLength(double length) const {
   length = std::abs(length);
-  auto ctx = std::atomic_load(&ctx_);
+  auto ctx = AtomicLoadShared(&ctx_);
   auto leafImpl = GetCsgLeafNode(ctx.get()).GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
+  if (!(length > 0)) return Invalid();
   auto pImpl = std::make_shared<Impl>(*leafImpl);
   pImpl->Refine(
       [length](vec3 edge, vec4, vec4) {
-        return static_cast<int>(la::length(edge) / length);
+        return ToDivisions(la::length(edge) / length);
       },
       false, ctx.get());
   return Manifold(std::make_shared<CsgLeafNode>(pImpl));
@@ -836,14 +945,16 @@ Manifold Manifold::RefineToLength(double length) const {
  *
  * @param tolerance The desired maximum distance between the faceted mesh
  * produced and the exact smoothly curving surface. All vertices are exactly on
- * the surface, within rounding error.
+ * the surface, within rounding error. Its sign is ignored, and zero or NaN is
+ * an error.
  */
 Manifold Manifold::RefineToTolerance(double tolerance) const {
   tolerance = std::abs(tolerance);
-  auto ctx = std::atomic_load(&ctx_);
+  auto ctx = AtomicLoadShared(&ctx_);
   auto leafImpl = GetCsgLeafNode(ctx.get()).GetImpl();
   if (leafImpl->status_ != Error::NoError)
     return PropagateStatus(leafImpl->status_);
+  if (!(tolerance > 0)) return Invalid();
   auto pImpl = std::make_shared<Impl>(*leafImpl);
   if (!pImpl->halfedgeTangent_.empty()) {
     pImpl->Refine(
@@ -858,7 +969,7 @@ Manifold Manifold::RefineToTolerance(double tolerance) const {
           // Circular arc result plus heuristic term for non-circular curves
           const double d = 0.5 * (la::length(start) + la::length(end)) +
                            la::length(start - end);
-          return static_cast<int>(std::sqrt(3 * d / (4 * tolerance)));
+          return ToDivisions(std::sqrt(3 * d / (4 * tolerance)));
         },
         true, ctx.get());
   }
@@ -876,6 +987,9 @@ Manifold Manifold::RefineToTolerance(double tolerance) const {
  * These operations are optimized to produce nearly-instant results if either
  * input is empty or their bounding boxes do not overlap.
  *
+ * The result uses the smaller relative precision of the two inputs, ignoring
+ * an empty input unless the result is also empty. See WithPrecision().
+ *
  * @param second The other Manifold.
  * @param op The type of operation to perform.
  */
@@ -887,15 +1001,16 @@ Manifold Manifold::Boolean(const Manifold& second, OpType op) const {
  * Perform the given boolean operation on a list of Manifolds. In case of
  * Subtract, all Manifolds in the tail are differenced from the head. The
  * empty-input case returns a default-constructed Manifold; the
- * single-input case returns the input unchanged (a no-op identity, including
- * any attached ExecutionContext on that single input).
+ * single-input case returns the input unchanged, without any attached
+ * ExecutionContext. The result's relative precision follows the same rule as
+ * Boolean().
  */
 Manifold Manifold::BatchBoolean(const std::vector<Manifold>& manifolds,
                                 OpType op) {
   if (manifolds.size() == 0)
     return Manifold();
   else if (manifolds.size() == 1)
-    return manifolds[0];
+    return Manifold(manifolds[0].LoadPNode());
   std::vector<std::shared_ptr<CsgNode>> children;
   children.reserve(manifolds.size());
   for (const auto& m : manifolds) children.push_back(m.LoadPNode());
@@ -967,7 +1082,10 @@ std::pair<Manifold, Manifold> Manifold::Split(const Manifold& cutter) const {
 }
 
 /**
- * Convenient version of Split() for a half-space.
+ * Convenient version of Split() for a half-space. An error on this Manifold
+ * goes to both results. Otherwise a zero normal, a normal with a non-finite
+ * component, or a non-finite offset gives InvalidConstruction, even for an
+ * empty input.
  *
  * @param normal This vector is normal to the cutting plane and its length does
  * not matter. The first result is in the direction of this vector, the second
@@ -978,12 +1096,27 @@ std::pair<Manifold, Manifold> Manifold::Split(const Manifold& cutter) const {
 std::pair<Manifold, Manifold> Manifold::SplitByPlane(
     vec3 normal, double originOffset) const {
   auto leafImpl = GetCsgLeafNode().GetImpl();
-  if (leafImpl->status_ != Error::NoError) {
-    Manifold err = PropagateStatus(leafImpl->status_);
+  const std::optional<vec3> unit = UnitNormal(normal);
+  if (leafImpl->status_ != Error::NoError || !unit ||
+      !std::isfinite(originOffset)) {
+    Manifold err = PropagateStatus(leafImpl->status_ != Error::NoError
+                                       ? leafImpl->status_
+                                       : Error::InvalidConstruction);
     return {err, err};
   }
-  if (IsEmpty()) return {Manifold(), Manifold()};
-  return Split(Halfspace(BoundingBox(), normal, originOffset));
+  const Manifold empty = Manifold().WithPrecision(leafImpl->relPrecision_);
+  if (IsEmpty()) return {empty, empty};
+  const int side =
+      BoxPlaneSide(leafImpl->bBox_, *unit, originOffset, leafImpl->epsilon_);
+  if (side != 0) {
+    // No Boolean work is needed, so retain the source's tangent data too.
+    auto resultImpl = std::make_shared<Impl>(*leafImpl);
+    resultImpl->meshRelation_.originalID = -1;
+    Manifold result(std::make_shared<CsgLeafNode>(resultImpl));
+    return side > 0 ? std::make_pair(result, empty)
+                    : std::make_pair(empty, result);
+  }
+  return Split(Halfspace(BoundingBox(), *unit, originOffset, GetPrecision()));
 }
 
 /**
@@ -996,7 +1129,25 @@ std::pair<Manifold, Manifold> Manifold::SplitByPlane(
  * direction of the normal vector.
  */
 Manifold Manifold::TrimByPlane(vec3 normal, double originOffset) const {
-  return *this ^ Halfspace(BoundingBox(), normal, originOffset);
+  auto leafImpl = GetCsgLeafNode().GetImpl();
+  if (leafImpl->status_ != Error::NoError)
+    return PropagateStatus(leafImpl->status_);
+  const std::optional<vec3> unit = UnitNormal(normal);
+  if (!unit || !std::isfinite(originOffset))
+    return PropagateStatus(Error::InvalidConstruction);
+  // An empty input has no bounding box to size the cutter.
+  if (leafImpl->IsEmpty())
+    return Manifold().WithPrecision(leafImpl->relPrecision_);
+  const int side =
+      BoxPlaneSide(leafImpl->bBox_, *unit, originOffset, leafImpl->epsilon_);
+  if (side < 0) return Manifold().WithPrecision(leafImpl->relPrecision_);
+  if (side > 0) {
+    // Preserve unchanged geometry and tangents, as with an empty cutter.
+    auto resultImpl = std::make_shared<Impl>(*leafImpl);
+    resultImpl->meshRelation_.originalID = -1;
+    return Manifold(std::make_shared<CsgLeafNode>(resultImpl));
+  }
+  return *this ^ Halfspace(BoundingBox(), *unit, originOffset, GetPrecision());
 }
 
 /**
@@ -1009,11 +1160,16 @@ Manifold Manifold::TrimByPlane(vec3 normal, double originOffset) const {
  * @param other The other manifold to minkowski sum to this one.
  */
 Manifold Manifold::MinkowskiSum(const Manifold& other) const {
-  auto ctx = std::atomic_load(&ctx_);
+  auto ctx = AtomicLoadShared(&ctx_);
   auto aImpl = GetCsgLeafNode(ctx.get()).GetImpl();
   if (aImpl->status_ != Error::NoError) return PropagateStatus(aImpl->status_);
   auto bImpl = other.GetCsgLeafNode(ctx.get()).GetImpl();
   if (bImpl->status_ != Error::NoError) return PropagateStatus(bImpl->status_);
+  if (aImpl->IsEmpty() != bImpl->IsEmpty()) {
+    if (IsCancelled(ctx.get())) return PropagateStatus(Error::Cancelled);
+    return Manifold(
+        std::make_shared<CsgLeafNode>(aImpl->IsEmpty() ? bImpl : aImpl));
+  }
   return aImpl->Minkowski(*bImpl, false, ctx.get());
 }
 
@@ -1027,11 +1183,15 @@ Manifold Manifold::MinkowskiSum(const Manifold& other) const {
  * @param other The other manifold to minkowski subtract from this one.
  */
 Manifold Manifold::MinkowskiDifference(const Manifold& other) const {
-  auto ctx = std::atomic_load(&ctx_);
+  auto ctx = AtomicLoadShared(&ctx_);
   auto aImpl = GetCsgLeafNode(ctx.get()).GetImpl();
   if (aImpl->status_ != Error::NoError) return PropagateStatus(aImpl->status_);
   auto bImpl = other.GetCsgLeafNode(ctx.get()).GetImpl();
   if (bImpl->status_ != Error::NoError) return PropagateStatus(bImpl->status_);
+  if (!aImpl->IsEmpty() && bImpl->IsEmpty()) {
+    if (IsCancelled(ctx.get())) return PropagateStatus(Error::Cancelled);
+    return Manifold(std::make_shared<CsgLeafNode>(aImpl));
+  }
   return aImpl->Minkowski(*bImpl, true, ctx.get());
 }
 
@@ -1059,14 +1219,15 @@ ExecutionParams& ManifoldParams() { return manifoldParams; }
 
 /**
  * Compute the convex hull of a set of points. If the given points are fewer
- * than 4, or they are all coplanar, an empty Manifold will be returned.
+ * than 4, or they are all coplanar, an empty Manifold will be returned. A
+ * non-finite point gives NonFiniteVertex.
  *
- * @param pts A vector of 3-dimensional points over which to compute a convex
- * hull.
+ * @param points A vector of 3-dimensional points over which to compute a
+ * convex hull.
  */
-Manifold Manifold::Hull(const std::vector<vec3>& pts) {
+Manifold Manifold::Hull(const std::vector<vec3>& points) {
   std::shared_ptr<Impl> impl = std::make_shared<Impl>();
-  impl->Hull(Vec<vec3>(pts));
+  impl->Hull(VecView<const vec3>(points));
   return Manifold(std::make_shared<CsgLeafNode>(impl));
 }
 
@@ -1074,11 +1235,12 @@ Manifold Manifold::Hull(const std::vector<vec3>& pts) {
  * Compute the convex hull of this manifold.
  */
 Manifold Manifold::Hull() const {
-  auto ctx = std::atomic_load(&ctx_);
+  auto ctx = AtomicLoadShared(&ctx_);
   auto srcImpl = GetCsgLeafNode(ctx.get()).GetImpl();
   if (srcImpl->status_ != Error::NoError)
     return PropagateStatus(srcImpl->status_);
   std::shared_ptr<Impl> impl = std::make_shared<Impl>();
+  impl->relPrecision_ = srcImpl->relPrecision_;
   impl->Hull(srcImpl->vertPos_, ctx.get());
   return Manifold(std::make_shared<CsgLeafNode>(impl));
 }
@@ -1089,11 +1251,14 @@ Manifold Manifold::Hull() const {
  * Manifold with no attached ExecutionContext (no source operand to inherit
  * from).
  *
+ * The result uses the smallest relative precision among the non-empty inputs.
+ *
  * @param manifolds A vector of manifolds over which to compute a convex hull.
  */
 Manifold Manifold::Hull(const std::vector<Manifold>& manifolds) {
   for (const auto& man : manifolds) {
-    auto status = man.Status();
+    // Static factories ignore contexts attached to their inputs.
+    auto status = man.GetCsgLeafNode().GetImpl()->status_;
     if (status != Error::NoError) return PropagateStatus(status);
   }
   std::vector<vec3> vertPos;
@@ -1101,11 +1266,15 @@ Manifold Manifold::Hull(const std::vector<Manifold>& manifolds) {
   for (const auto& man : manifolds) size += man.NumVert();
   if (size == 0) return Manifold();
   vertPos.reserve(size);
+  double relPrecision = std::numeric_limits<double>::infinity();
   for (const auto& man : manifolds) {
     const auto& impl = man.GetCsgLeafNode().GetImpl();
+    if (impl->IsEmpty()) continue;
+    relPrecision = std::min(relPrecision, impl->relPrecision_);
     vertPos.insert(vertPos.end(), impl->vertPos_.begin(), impl->vertPos_.end());
   }
   std::shared_ptr<Impl> impl = std::make_shared<Impl>();
+  impl->relPrecision_ = relPrecision;
   impl->Hull(VecView<const vec3>(vertPos));
   return Manifold(std::make_shared<CsgLeafNode>(impl));
 }
@@ -1118,11 +1287,27 @@ Manifold Manifold::Hull(const std::vector<Manifold>& manifolds) {
  * @param searchLength The maximum distance to search for a minimum gap.
  */
 double Manifold::MinGap(const Manifold& other, double searchLength) const {
+  const auto impl = GetCsgLeafNode().GetImpl();
+  const auto otherImpl = other.GetCsgLeafNode().GetImpl();
+  // The mesh bounds give a lower bound on the gap. If they are already beyond
+  // a positive search limit, even the solid intersection check is unnecessary.
+  const vec3 gap =
+      la::max(vec3(0.0), la::max(impl->bBox_.min - otherImpl->bBox_.max,
+                                 otherImpl->bBox_.min - impl->bBox_.max));
+  const double gapSquared = la::length2(gap);
+  if (searchLength > 0 && gapSquared > 0 &&
+      gapSquared >= searchLength * searchLength) {
+    return searchLength;
+  }
+
   auto intersect = *this ^ other;
   if (!intersect.IsEmpty()) return 0.0;
 
-  return GetCsgLeafNode().GetImpl()->MinGap(*other.GetCsgLeafNode().GetImpl(),
-                                            searchLength);
+  // Build query bounds for the smaller mesh and traverse the larger mesh's BVH.
+  if (impl->NumTri() < otherImpl->NumTri()) {
+    return otherImpl->MinGap(*impl, searchLength);
+  }
+  return impl->MinGap(*otherImpl, searchLength);
 }
 
 /**
@@ -1135,5 +1320,22 @@ double Manifold::MinGap(const Manifold& other, double searchLength) const {
  */
 std::vector<RayHit> Manifold::RayCast(vec3 origin, vec3 endpoint) const {
   return GetCsgLeafNode().GetImpl()->RayCast(origin, endpoint);
+}
+
+/**
+ * Returns the winding number of this manifold around each of the given points.
+ * Returns 0 for points outside, and 1 for points
+ * inside a non-overlapped manifold. Any other values indicate overlapping
+ * regions, e.g. -1 for inverted regions, 2 for double-enclosed regions.
+ *
+ * @param points The 3D query points.
+ */
+std::vector<int> Manifold::WindingNumber(
+    const std::vector<vec3>& points) const {
+  if (points.empty()) return {};
+  const auto impl = GetCsgLeafNode().GetImpl();
+  Vec<int> w =
+      impl->PointWinding(VecView<const vec3>(points.data(), points.size()));
+  return std::vector<int>(w.begin(), w.end());
 }
 }  // namespace manifold

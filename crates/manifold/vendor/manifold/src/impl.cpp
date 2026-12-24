@@ -17,6 +17,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#ifndef MANIFOLD_NO_IOSTREAM
+#include <charconv>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,18 +46,6 @@
 namespace {
 using namespace manifold;
 
-struct Transform4x3 {
-  const mat3x4 transform;
-
-  vec3 operator()(vec3 position) { return transform * vec4(position, 1.0); }
-};
-
-struct UpdateMeshID {
-  const HashTableD<uint32_t> meshIDold2new;
-
-  void operator()(TriRef& ref) { ref.meshID = meshIDold2new[ref.meshID]; }
-};
-
 int GetLabels(std::vector<int>& components,
               const Vec<std::pair<int, int>>& edges, int numNodes) {
   DisjointSets uf(numNodes);
@@ -69,8 +60,14 @@ int GetLabels(std::vector<int>& components,
 #ifndef MANIFOLD_NO_IOSTREAM
 template <typename T>
 double FromChars(T buffer) {
+  const std::string text = buffer;
+  const size_t start = text[0] == '-' ? 1 : 0;
+  if (text.compare(start, 2, "0x") == 0 || text.compare(start, 2, "0X") == 0) {
+    // Stream extraction stops at 'x' instead of reading a C-format hex float.
+    return std::strtod(text.c_str(), nullptr);
+  }
   double tmp;
-  std::istringstream iss(buffer);
+  std::istringstream iss(text);
   iss >> std::setprecision(19);
   iss >> tmp;
   return tmp;
@@ -133,11 +130,10 @@ Manifold::Impl::Impl(Shape shape, const mat3x4 m) {
   vertPos_ = Vec(vertPos);
   for (auto& v : vertPos_) v = m * vec4(v, 1.0);
   CreateHalfedges(triVerts);
-  InitializeOriginal();
   CalculateBBox();
-  SetEpsilon();
   SortGeometry();
-  SetNormalsAndCoplanar();
+  SetFaceAndVertNormals();
+  InitializeOriginal();
 }
 
 void Manifold::Impl::RemoveUnreferencedVerts() {
@@ -148,8 +144,7 @@ void Manifold::Impl::RemoveUnreferencedVerts() {
   for_each_n(policy, countAt(0), halfedge_.size(), [&keep, this](int edge) {
     const int startVert = halfedge_.Start(edge);
     if (startVert >= 0) {
-      reinterpret_cast<std::atomic<int>*>(&keep[startVert])
-          ->store(1, std::memory_order_relaxed);
+      AtomicRef<int>(keep[startVert]).store(1, std::memory_order_relaxed);
     }
   });
 
@@ -164,17 +159,9 @@ void Manifold::Impl::EagerTransformPropNormals(
     const Halfedges& halfedge, const MeshRelationD& meshRelation,
     const mat3& normalTransform, Vec<double>& properties, int numPropVert,
     int stride, int offset) {
-  // Short-circuit when no meshID carries normals. OR semantics (any has
-  // it), unlike AllHaveNormals() - mixed inputs still need the per-meshID
-  // iteration below to rotate the with-normals subset.
-  bool anyHasNormals = false;
-  for (const auto& m : meshRelation.meshIDtransform) {
-    if (m.second.hasNormals) {
-      anyHasNormals = true;
-      break;
-    }
-  }
-  if (!anyHasNormals) return;
+  // Short-circuit when no meshID carries normals. Mixed inputs still need the
+  // per-meshID iteration below to rotate the with-normals subset.
+  if (!AnyHasNormals(meshRelation)) return;
   Vec<bool> propVisited(numPropVert, false);
   for (size_t e = 0; e < halfedge.size(); ++e) {
     if (!TriHasNormals(meshRelation, e / 3)) continue;
@@ -193,86 +180,66 @@ void Manifold::Impl::EagerTransformPropNormals(
   }
 }
 
-void Manifold::Impl::InitializeOriginal() {
-  const int meshID = ReserveIDs(1);
+/**
+ * Initialize the mesh IDs and face IDs of this manifold.
+ *
+ * @param id The original ID to assign to this manifold. If -1, a new ID is
+ *          generated.
+ */
+void Manifold::Impl::InitializeOriginal(int id) {
+  const int meshID = id < 0 ? ReserveIDs(1) : id;
   meshRelation_.originalID = meshID;
   auto& triRef = meshRelation_.triRef;
-  triRef.resize_nofill(NumTri());
-  for_each_n(autoPolicy(NumTri(), 1e5), countAt(0), NumTri(),
-             [meshID, &triRef](const int tri) {
-               triRef[tri] = {meshID, meshID, -1, triRef[tri].coplanarID};
-             });
-  // Preserve the AND-across-old-Relations state so AsOriginal keeps the
-  // recording when it builds a fresh Relation. Primitives start with an
-  // empty map, which AllHaveNormals() returns false for.
-  const bool hadNormals = AllHaveNormals();
+  const int numTri = NumTri();
+  // AsOriginal of a result where only some runs record normals keeps two
+  // runs under one originalID, one for the triangles with normals and one for
+  // the rest. triID is the triangle's index in GetMeshGL's output order, which
+  // sorts an original with two relations by meshID.
+  Vec<bool> hasN;
+  if (triRef.size() == numTri && AnyHasNormals(meshRelation_)) {
+    hasN.resize_nofill(numTri);
+    for (int tri = 0; tri < numTri; ++tri)
+      hasN[tri] = TriHasNormals(meshRelation_, tri);
+  }
+  const int numN = std::count(hasN.begin(), hasN.end(), true);
+  const bool split = numN > 0 && numN < numTri;
+  int otherID = meshID;
+  // An explicit id can equal the next reserved one.
+  while (split && otherID == meshID) otherID = ReserveIDs(1);
   meshRelation_.meshIDtransform.clear();
   meshRelation_.meshIDtransform[meshID] = {meshID, la::identity, false,
-                                           hadNormals};
+                                           numN > 0};
+  if (split) {
+    meshRelation_.meshIDtransform[otherID] = {meshID, la::identity, false,
+                                              false};
+  }
+  triRef.resize_nofill(numTri);
+  // GetMeshGL sorts the runs by meshID, so the run with normals comes first
+  // unless an explicit id is above the reserved range.
+  const bool nFirst = otherID > meshID;
+  int nextN = nFirst ? 0 : numTri - numN;
+  int nextOther = nFirst ? numN : 0;
+  for (int tri = 0; tri < numTri; ++tri) {
+    if (split && !hasN[tri]) {
+      triRef[tri] = {otherID, meshID, -1, nextOther++};
+    } else {
+      triRef[tri] = {meshID, meshID, -1, split ? nextN++ : tri};
+    }
+  }
 }
 
-void Manifold::Impl::SetNormalsAndCoplanar() {
+void Manifold::Impl::SetFaceAndVertNormals() {
   ZoneScoped;
   const int numTri = NumTri();
   faceNormal_.resize(numTri);
-  struct TriPriority {
-    double area2;
-    int tri;
-  };
-  Vec<TriPriority> triPriority(numTri);
-  for_each_n(autoPolicy(numTri), countAt(0), numTri,
-             [&triPriority, this](int tri) {
-               meshRelation_.triRef[tri].coplanarID = -1;
-               if (halfedge_.Start(3 * tri) < 0) {
-                 triPriority[tri] = {0, tri};
-                 return;
-               }
-               const vec3 v = vertPos_[halfedge_.Start(3 * tri)];
-               const vec3 n = cross(vertPos_[halfedge_.End(3 * tri)] - v,
-                                    vertPos_[halfedge_.End(3 * tri + 1)] - v);
-               faceNormal_[tri] = normalize(n);
-               if (std::isnan(faceNormal_[tri].x))
-                 faceNormal_[tri] = vec3(0, 0, 1);
-               triPriority[tri] = {length2(n), tri};
-             });
+  for_each_n(autoPolicy(numTri), countAt(0), numTri, [this](int tri) {
+    if (!halfedge_.Valid(3 * tri)) return;
+    const vec3 v = vertPos_[halfedge_.Start(3 * tri)];
+    const vec3 n = cross(vertPos_[halfedge_.End(3 * tri)] - v,
+                         vertPos_[halfedge_.End(3 * tri + 1)] - v);
+    faceNormal_[tri] = SafeNormalize(n);
+  });
 
-  stable_sort(triPriority.begin(), triPriority.end(),
-              [](auto a, auto b) { return a.area2 > b.area2; });
-
-  Vec<int> interiorHalfedges;
-  for (const auto tp : triPriority) {
-    if (meshRelation_.triRef[tp.tri].coplanarID >= 0) continue;
-
-    meshRelation_.triRef[tp.tri].coplanarID = tp.tri;
-    if (halfedge_.Start(3 * tp.tri) < 0) continue;
-    const vec3 base = vertPos_[halfedge_.Start(3 * tp.tri)];
-    const vec3 normal = faceNormal_[tp.tri];
-    interiorHalfedges.resize(3);
-    interiorHalfedges[0] = 3 * tp.tri;
-    interiorHalfedges[1] = 3 * tp.tri + 1;
-    interiorHalfedges[2] = 3 * tp.tri + 2;
-    while (!interiorHalfedges.empty()) {
-      const int h = NextHalfedge(halfedge_.Pair(interiorHalfedges.back()));
-      interiorHalfedges.pop_back();
-      if (meshRelation_.triRef[h / 3].coplanarID >= 0) continue;
-
-      const vec3 v = vertPos_[halfedge_.End(h)];
-      if (std::abs(dot(v - base, normal)) < tolerance_) {
-        const size_t tri = h / 3;
-        meshRelation_.triRef[tri].coplanarID = tp.tri;
-        faceNormal_[tri] = normal;
-
-        if (interiorHalfedges.empty() ||
-            h != halfedge_.Pair(interiorHalfedges.back())) {
-          interiorHalfedges.push_back(h);
-        } else {
-          interiorHalfedges.pop_back();
-        }
-        const int hNext = NextHalfedge(h);
-        interiorHalfedges.push_back(hNext);
-      }
-    }
-  }
   CalculateVertNormals();
 }
 
@@ -365,10 +332,7 @@ struct PrepHalfedges {
 
 /**
  * Create the halfedge_ data structure from a list of triangles. If the optional
- * prop2vert array is missing, it's assumed these triangles are are pointing to
- * both vert and propVert indices. If prop2vert is present, the triangles are
- * assumed to be pointing to propVert indices only. The prop2vert array is used
- * to map the propVert indices to vert indices.
+ * triVert array is missing, it's assumed that triProp is identical to triVert.
  */
 void Manifold::Impl::CreateHalfedges(const Vec<ivec3>& triProp,
                                      const Vec<ivec3>& triVert) {
@@ -534,6 +498,16 @@ void Manifold::Impl::CreateHalfedges(const Vec<ivec3>& triProp,
 
   halfedge_.clear(true);
   halfedge_.resize_nofill(numHalfedge);
+  // With an odd number of halfedges (e.g. after degenerate triangles were
+  // dropped from the input) the pairing below leaves the last sorted one
+  // unset. Give it no pair, so IsManifold() rejects the mesh instead of
+  // following an uninitialized pair index.
+  if (numHalfedge % 2 != 0) {
+    const int leftover = ids[numHalfedge - 1];
+    halfedge_.SetStart(leftover, halfedge[leftover].startVert);
+    halfedge_.SetProp(leftover, halfedge[leftover].propVert);
+    halfedge_.SetPair(leftover, -1);
+  }
   for_each_n(policy, countAt(0), numEdge,
              [this, &halfedge, &ids, &removed, numEdge](int i) {
                const int pair0 = ids[i];
@@ -587,14 +561,18 @@ void Manifold::Impl::Warp(std::function<void(vec3&)> warpFunc) {
 
 void Manifold::Impl::WarpBatch(std::function<void(VecView<vec3>)> warpFunc) {
   warpFunc(vertPos_.view());
-  CalculateBBox();
+  // CalculateBBox can discard vertices when the bounds are non-finite.
   if (!IsFinite()) {
     MakeEmpty(Error::NonFiniteVertex);
     return;
   }
-  SetEpsilon();
+  // Arbitrary warps provide no derivative for transforming surface directions.
+  halfedgeTangent_.clear();
+  for (auto& relation : meshRelation_.meshIDtransform)
+    relation.second.hasNormals = false;
+  CalculateBBox();
   SortGeometry();
-  SetNormalsAndCoplanar();
+  SetFaceAndVertNormals();
   meshRelation_.originalID = -1;
 }
 
@@ -603,6 +581,7 @@ Manifold::Impl Manifold::Impl::Transform(const mat3x4& transform_) const {
   if (transform_ == mat3x4(la::identity)) return *this;
   auto policy = autoPolicy(NumVert());
   Impl result;
+  result.relPrecision_ = relPrecision_;
   if (status_ != Manifold::Error::NoError) {
     result.status_ = status_;
     return result;
@@ -612,8 +591,6 @@ Manifold::Impl Manifold::Impl::Transform(const mat3x4& transform_) const {
     return result;
   }
   result.meshRelation_ = meshRelation_;
-  result.epsilon_ = epsilon_;
-  result.tolerance_ = tolerance_;
   result.numProp_ = numProp_;
   result.properties_ = properties_;
   result.bBox_ = bBox_;
@@ -629,7 +606,7 @@ Manifold::Impl Manifold::Impl::Transform(const mat3x4& transform_) const {
   result.faceNormal_.resize(faceNormal_.size());
   result.vertNormal_.resize(vertNormal_.size());
   transform(vertPos_.begin(), vertPos_.end(), result.vertPos_.begin(),
-            Transform4x3({transform_}));
+            [&transform_](const vec3& v) { return transform_ * vec4(v, 1.0); });
 
   mat3 normalTransform = NormalTransform(transform_);
   transform(faceNormal_.begin(), faceNormal_.end(), result.faceNormal_.begin(),
@@ -642,7 +619,7 @@ Manifold::Impl Manifold::Impl::Transform(const mat3x4& transform_) const {
                               result.properties_, NumPropVert(), numProp_);
   }
 
-  const bool invert = la::determinant(mat3(transform_)) < 0;
+  const bool invert = IsTransformReflection(transform_);
 
   if (halfedgeTangent_.size() > 0) {
     for_each_n(policy, countAt(0), halfedgeTangent_.size(),
@@ -657,10 +634,6 @@ Manifold::Impl Manifold::Impl::Transform(const mat3x4& transform_) const {
   }
 
   result.CalculateBBox();
-  // Scale epsilon by the norm of the 3x3 portion of the transform.
-  result.epsilon_ *= SpectralNorm(mat3(transform_));
-  // Maximum of inherited epsilon loss and translational epsilon loss.
-  result.SetEpsilon(result.epsilon_);
 
   if (!result.IsEmpty()) {
     if (Collider::IsAxisAligned(transform_)) {
@@ -678,19 +651,6 @@ Manifold::Impl Manifold::Impl::Transform(const mat3x4& transform_) const {
 }
 
 /**
- * Sets epsilon based on the bounding box, and limits its minimum value
- * by the optional input.
- */
-void Manifold::Impl::SetEpsilon(double minEpsilon, bool useSingle) {
-  epsilon_ = MaxEpsilon(minEpsilon, bBox_);
-  double minTol = epsilon_;
-  if (useSingle)
-    minTol =
-        std::max(minTol, std::numeric_limits<float>::epsilon() * bBox_.Scale());
-  tolerance_ = std::max(tolerance_, minTol);
-}
-
-/**
  * This function uses the face normals to compute
  * vertex normals (angle-weighted pseudo-normals). Face normals should only be
  * calculated when needed because nearly degenerate faces will accrue rounding
@@ -704,21 +664,26 @@ void Manifold::Impl::CalculateVertNormals() {
 
   std::vector<std::atomic<int>> vertHalfedgeMap(NumVert());
   for_each_n(policy, countAt(0), NumVert(), [&](const size_t vert) {
-    vertHalfedgeMap[vert] = std::numeric_limits<int>::max();
+    vertHalfedgeMap[vert].store(std::numeric_limits<int>::max(),
+                                std::memory_order_relaxed);
   });
 
+  // Each pass joins before the next uses its results. Relaxed atomics suffice,
+  // and only a smaller edge ID needs a read-modify-write on the minimum.
   auto atomicMin = [&vertHalfedgeMap](int value, int vert) {
     if (vert < 0) return;
-    int old = std::numeric_limits<int>::max();
-    while (!vertHalfedgeMap[vert].compare_exchange_strong(old, value))
-      if (old < value) break;
+    auto& minimum = vertHalfedgeMap[vert];
+    int old = minimum.load(std::memory_order_relaxed);
+    while (value < old && !minimum.compare_exchange_weak(
+                              old, value, std::memory_order_relaxed)) {
+    }
   };
 
   for_each_n(policy, countAt(0), halfedge_.size(),
              [&](const int i) { atomicMin(i, halfedge_.Start(i)); });
 
   for_each_n(policy, countAt(0), NumVert(), [&](const size_t vert) {
-    int firstEdge = vertHalfedgeMap[vert].load();
+    int firstEdge = vertHalfedgeMap[vert].load(std::memory_order_relaxed);
     // not referenced
     if (firstEdge == std::numeric_limits<int>::max()) {
       vertNormal_[vert] = vec3(0.0);
@@ -750,20 +715,31 @@ void Manifold::Impl::CalculateVertNormals() {
  */
 void Manifold::Impl::IncrementMeshIDs() {
   ZoneScoped;
-  HashTable<uint32_t> meshIDold2new(meshRelation_.meshIDtransform.size() * 2);
+  const int numMeshIDs = meshRelation_.meshIDtransform.size();
+  if (numMeshIDs == 1 && meshRelation_.meshIDtransform.begin()->first == 0)
+    return;
+
+  HashTable<uint32_t> meshIDold2new(numMeshIDs * 2);
   // Update keys of the transform map
   std::map<int, Relation> oldTransforms;
   std::swap(meshRelation_.meshIDtransform, oldTransforms);
-  const int numMeshIDs = oldTransforms.size();
+
   int nextMeshID = ReserveIDs(numMeshIDs);
   for (const auto& pair : oldTransforms) {
-    meshIDold2new.D().Insert(pair.first, nextMeshID);
-    meshRelation_.meshIDtransform[nextMeshID++] = pair.second;
+    if (pair.first == 0) {
+      meshRelation_.meshIDtransform[0] = pair.second;
+      continue;
+    }
+    const int thisID = nextMeshID++;
+    meshIDold2new.D().Insert(pair.first, thisID);
+    meshRelation_.meshIDtransform[thisID] = pair.second;
   }
 
   const size_t numTri = NumTri();
   for_each_n(autoPolicy(numTri, 1e5), meshRelation_.triRef.begin(), numTri,
-             UpdateMeshID({meshIDold2new.D()}));
+             [&meshIDold2new](TriRef& tri) {
+               tri.meshID = meshIDold2new.D()[tri.meshID];
+             });
 }
 
 #ifndef MANIFOLD_NO_IOSTREAM
@@ -786,24 +762,23 @@ static std::ostream& WriteOBJWithEpsilon(std::ostream& stream,
       std::snprintf(buf, sizeof(buf), "%.13a", value);
       stream << buf;
     } else {
+      // Fixed decimal places round small coordinates to zero. Keep enough
+      // significant digits at every scale.
       stream << value;
     }
   };
 
-  stream << std::setprecision(19);  // for double precision
   if (!hexFloat) {
-    stream << std::fixed;  // for uniformity in output numbers
+    // Scientific precision counts digits after the decimal point.
+    stream << std::scientific << std::setprecision(16);
   }
-  stream << "# ======= begin mesh ======" << std::endl;
-  stream << "# float_format = " << (hexFloat ? "hexfloat" : "fixed")
-         << std::endl;
-  stream << "# tolerance = ";
-  writeValue(mesh.tolerance);
-  stream << std::endl;
+  stream << "# ======= begin mesh ======" << '\n';
+  stream << "# float_format = " << (hexFloat ? "hexfloat" : "scientific")
+         << '\n';
   if (epsilon.has_value()) {
     stream << "# epsilon = ";
     writeValue(epsilon.value());
-    stream << std::endl;
+    stream << '\n';
   }
   for (size_t i = 0; i < mesh.NumVert(); i++) {
     stream << "v";
@@ -812,7 +787,7 @@ static std::ostream& WriteOBJWithEpsilon(std::ostream& stream,
       stream << " ";
       writeValue(mesh.vertProperties[offset + j]);
     }
-    stream << std::endl;
+    stream << '\n';
   }
   std::vector<std::array<uint64_t, 3>> triangles;
   triangles.reserve(mesh.NumTri());
@@ -821,22 +796,19 @@ static std::ostream& WriteOBJWithEpsilon(std::ostream& stream,
                          mesh.triVerts[3 * i + 2] + 1});
   sort(triangles.begin(), triangles.end());
   for (const auto& tri : triangles)
-    stream << "f " << tri[0] << " " << tri[1] << " " << tri[2] << std::endl;
+    stream << "f " << tri[0] << " " << tri[1] << " " << tri[2] << '\n';
+  // Keep the completed mesh visible to callers without flushing every row.
   stream << "# ======== end mesh =======" << std::endl;
   return stream;
 }
 
-static std::pair<MeshGL64, std::optional<double>> ReadOBJWithEpsilon(
-    std::istream& stream) {
+static MeshGL64 ReadOBJMesh(std::istream& stream) {
   static const std::string FLOAT_PATTERN =
-      "(-?\\d+(?:\\.\\d*)?(?:[eE][+\\-]?\\d+)?)";
+      "(-?(?:0[xX][0-9a-fA-F]+(?:\\.[0-9a-fA-F]*)?[pP][+\\-]?\\d+|\\d+(?:\\."
+      "\\d*)?(?:[eE][+\\-]?\\d+)?))";
   static const std::string FACE_ELEMENT = "(\\d+)(?:\\S+)?";
   static const std::string TRAILING_SPACES = "(?:\\s*)";
   static const std::string SEPARATOR = "\\s+";
-  static const std::regex TOLERANCE_COMMENT_PATTERN(
-      "^# tolerance = " + FLOAT_PATTERN + TRAILING_SPACES);
-  static const std::regex EPSILON_COMMENT_PATTERN(
-      "^# epsilon = " + FLOAT_PATTERN + TRAILING_SPACES);
   static const std::regex VERTEX_PATTERN("^v" + SEPARATOR + FLOAT_PATTERN +
                                          SEPARATOR + FLOAT_PATTERN + SEPARATOR +
                                          FLOAT_PATTERN + TRAILING_SPACES);
@@ -845,87 +817,88 @@ static std::pair<MeshGL64, std::optional<double>> ReadOBJWithEpsilon(
                                        FACE_ELEMENT + TRAILING_SPACES);
 
   MeshGL64 mesh;
-  std::optional<double> epsilon;
-  if (!stream.good()) return std::make_pair(mesh, epsilon);
+  if (!stream.good()) return mesh;
 
   constexpr size_t BUFFER_SIZE = 1000;
   std::array<char, BUFFER_SIZE> buffer;
   std::cmatch m;
 
-  while (!stream.eof()) {
+  while (stream.good()) {
     // extract line, and skip the line if it is longer than BUFFER_SIZE
     // because the lines we care about should not be that long
     // not using std::basic_istream<...>::getline because getline throws when
     // the size exceeds the limit, but we don't want exception related code
     size_t i = 0;
-    char c;
-    while (!stream.eof() && (c = stream.get()) != '\n' && c != '\r')
+    int c;
+    while ((c = stream.get()) != EOF && c != '\n' && c != '\r')
       if (i < BUFFER_SIZE) buffer[i++] = c;
     if (i == BUFFER_SIZE) continue;
     buffer[i] = '\0';
     // check pattern...
-    if (std::regex_match(buffer.data(), m, TOLERANCE_COMMENT_PATTERN)) {
-      mesh.tolerance = FromChars(m[1]);
-    } else if (std::regex_match(buffer.data(), m, EPSILON_COMMENT_PATTERN)) {
-      epsilon = {FromChars(m[1])};
-    } else if (std::regex_match(buffer.data(), m, VERTEX_PATTERN)) {
+    if (std::regex_match(buffer.data(), m, VERTEX_PATTERN)) {
       for (int j : {0, 1, 2})
         mesh.vertProperties.push_back(FromChars(m[j + 1]));
     } else if (std::regex_match(buffer.data(), m, FACE_PATTERN)) {
-      for (int j : {0, 1, 2})
-        mesh.triVerts.push_back(std::stoi(m[j + 1].str()) - 1);
+      for (int j : {0, 1, 2}) {
+        // An index that doesn't fit is out of bounds anyway, and stoi would
+        // throw on it.
+        uint64_t index = 0;
+        const auto result =
+            std::from_chars(m[j + 1].first, m[j + 1].second, index);
+        if (result.ec != std::errc()) index = 0;
+        mesh.triVerts.push_back(index - 1);
+      }
     }
   }
 
-  return std::make_pair(mesh, epsilon);
+  return mesh;
 }
 
 /**
  * Import a mesh from a Wavefront OBJ file.
  */
-MeshGL64 ReadOBJ(std::istream& stream) {
-  return ReadOBJWithEpsilon(stream).first;
-}
+MeshGL64 ReadOBJ(std::istream& stream) { return ReadOBJMesh(stream); }
 
 /**
  * Import a mesh from a Wavefront OBJ file.
- * This supports reading tolerance and epsilon values from WriteOBJ.
+ * Legacy Manifold tolerance and epsilon comments are ignored.
  */
 Manifold Manifold::ReadOBJ(std::istream& stream) {
   if (!stream.good()) return Invalid();
-  auto [mesh, epsilon] = ReadOBJWithEpsilon(stream);
+  MeshGL64 mesh = ReadOBJMesh(stream);
   auto impl = std::make_shared<Impl>(mesh);
-  if (epsilon) impl->SetEpsilon(epsilon.value());
   return Manifold(impl);
 }
 
 /**
  * Export the mesh to a Wavefront OBJ file in a way that preserves the full
- * 64-bit precision of the vertex positions.
+ * 64-bit precision of the vertex positions. Returns false without writing if
+ * the mesh has fewer than three properties per vertex.
  */
 bool WriteOBJ(std::ostream& stream, const MeshGL64& mesh) {
-  if (!stream.good()) return false;
+  if (!stream.good() || mesh.numProp < 3) return false;
   WriteOBJWithEpsilon(stream, mesh, {});
-  return true;
+  return stream.good();
 }
 
 /**
  * Debugging output using high precision OBJ files with specialized comments
  */
 std::ostream& operator<<(std::ostream& stream, const Manifold::Impl& impl) {
-  MeshGL64 mesh = GetMeshGLImpl<double, uint64_t>(impl, -1);
-  return WriteOBJWithEpsilon(stream, mesh, {impl.epsilon_});
+  MeshGL64 mesh = GetMeshGLImpl<double, uint64_t>(impl);
+  return WriteOBJWithEpsilon(stream, mesh,
+                             {impl.IsEmpty() ? -1 : impl.epsilon_});
 }
 
 /**
  * Export the mesh to a Wavefront OBJ file in a way that preserves the full
- * 64-bit precision of the vertex positions, as well as storing metadata such as
- * the tolerance and epsilon.
+ * 64-bit precision of the vertex positions, as well as storing epsilon
+ * metadata.
  */
 bool Manifold::WriteOBJ(std::ostream& stream) const {
   if (!stream.good()) return false;
   stream << *this->GetCsgLeafNode().GetImpl();
-  return true;
+  return stream.good();
 }
 #endif
 }  // namespace manifold

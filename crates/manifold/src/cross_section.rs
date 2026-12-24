@@ -1,4 +1,4 @@
-//! 2D regions: [`CrossSection`] (Clipper2 based).
+//! 2D regions: [`CrossSection`].
 
 use std::ffi::c_int;
 use std::fmt;
@@ -91,8 +91,8 @@ impl Rect {
 /// A 2D region made of non-overlapping polygons with holes
 /// (`manifold::CrossSection`). Cheap to clone.
 ///
-/// Coordinates are snapped to a 1e-8 grid by Clipper2, and must stay
-/// within about ±4.6e10 (beyond that Clipper2 throws, which panics).
+/// Computed by Manifold's own 2D engine since 4.0. The mesher does not use it
+/// for `scad` 2D geometry: see [`crate::clipper`].
 pub struct CrossSection {
     ptr: NonNull<ffi::ManifoldCrossSection>,
 }

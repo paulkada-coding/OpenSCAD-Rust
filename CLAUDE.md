@@ -34,6 +34,7 @@ Repository: https://github.com/paulkada-coding/OpenSCAD-Rust (branch `main`).
 | 2026-11-01 | UI stays **egui/eframe + wgpu** (no Tauri); project prepared for **WebAssembly**: shared `viewer` crate + `web-viewer` (wasm, JS API) | egui/wgpu already run on Windows, macOS, Linux and the web (verified on Linux and in Chromium); Tauri would mean rewriting the UI in HTML/JS and a webview dependency for no new platform. The user wants the 3D render in a future web app |
 | 2026-11-01 | Model → code picking with a **CPU raycast** (not a GPU ID buffer); selection drawn in **blue** | Raycast: simple, testable without a GPU, reusable by direct modelling and the AI, < 1 ms on the user's models. Blue: the model is already OpenSCAD yellow, back faces green, `#` red |
 | 2026-11-28 | Per-user **Inno Setup** installer (`PrivilegesRequired=lowest`), **GitHub Releases**, and **in-app updates** (`ureq` + rustls, `SHA256SUMS.txt` verification) | Users can install and update silently without administrator rights or compiling Rust; checksum verification prevents running unverified downloads; portable copies link to the Releases page |
+| 2026-12-24 | **Manifold 4.0** and **wgpu 31**, on the user's request, although OpenSCAD still uses Manifold 3.5.5 and egui wgpu 30 | Same solids as OpenSCAD, with other triangulations of flat faces. 2D stays on Clipper2, like OpenSCAD. `third_party/` goes away when egui supports wgpu 31 |
 
 ## Stack
 
@@ -42,7 +43,7 @@ Repository: https://github.com/paulkada-coding/OpenSCAD-Rust (branch `main`).
 | Lexer / parser | `logos` + hand-written recursive parser + `rowan` (lossless CST, error recovery) |
 | Interpreter | tree-walking over a typed AST (bytecode later), `stacker` for deep recursion |
 | 3D CSG kernel | Manifold (C++, Apache-2.0) via Rust bindings |
-| 2D | Manifold CrossSection (Clipper2) |
+| 2D | Clipper2 on integer coordinates |
 | Fonts (`text()`) | `skrifa` + `rustybuzz` + `fontdb`, bundled Liberation Sans (crate `scad-font`) |
 | Rendering | `wgpu` (DX12/Vulkan/Metal) + WGSL shaders; `HighPerformance` adapter (PC with RTX 5080 + AMD iGPU) |
 | UI | `egui` / `eframe` + `egui_dock` |
@@ -62,7 +63,7 @@ crates/
   scad-font/       font discovery (`fontdb` + Liberation Sans SIL OFL), `rustybuzz` shaping, `skrifa` metrics and 2D outlines
   scad-eval/       interpreter, lexical scopes + dynamic `$` variables, cross-run `SourceCache`, `Value::Object`, builtins
   scadr/           OpenSCAD-compatible CLI (`-o x.csg|x.echo|x.param|x.stl|x.off`, `-p`, `-P`, `-L`, `-D`, `--enable=...`, exit codes and diagnostics)
-  manifold/        vendored Manifold v3.5.4 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
+  manifold/        vendored Manifold v4.0.0 and Clipper2 2.0.1 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
   geometry/        indexed f64 mesh, Aabb, volume/area, sharp edges, CSG tree (`Node` with `source` + `root_call`) and `.csg` export
   mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import (STL/OFF/3MF, own SVG and DXF readers), triangle→source provenance with the chain of calls
   mesh-io/         STL (binary/ASCII, OpenSCAD format), OFF and 3MF (with colors; own small ZIP module), reading and writing; later OBJ, SVG/DXF import
@@ -71,6 +72,7 @@ crates/
   web-viewer/      wasm32 cdylib: the viewer in a web page (`eframe` web, WebGPU → WebGL 2), JS API `WebViewer` (`load_stl`, `set_mesh`); `www/index.html`; empty on native
   ai/              (to do) Claude/Gemini providers, tools
   app/             egui UI: menu, code editor (highlighting, live evaluation of the buffer), model panel, click on the model → code (selection), Customizer ("Parameters") panel + presets, viewport, status bar, persistent settings, icon/metadata (`build.rs`, `assets/`), in-app updater (`update.rs`)
+third_party/       eframe and egui-wgpu 0.38.1 adapted to wgpu 31 (`[patch.crates-io]`), until egui supports it
 installer/         Inno Setup script (`OpenSCAD-Rust.iss`: per-user install, optional `.scad` association, silent `/RELAUNCH` updates)
 tools/
   compat-runner/   automatic parallel comparison with OpenSCAD Nightly's expected outputs (text, `--params`, `--geometry`, `--scadtest <library>`)
@@ -88,7 +90,7 @@ Rendering notes:
   a blended pass after the opaque model, like OpenSCAD), back faces in green (like OpenSCAD) to
   reveal defects, sharp edges > 25° drawn as lines.
 - glam 0.34: projections live in `glam::camera::rh::{view, proj::directx}` (no longer on `Mat4`).
-- egui 0.37: `App::ui(&mut self, ui, frame)`, panels with `egui::Panel::{top,left,…}`.
+- egui 0.38: `App::ui(&mut self, ui, frame)`, panels with `egui::Panel::{top,left,…}`.
 
 Principles:
 - The engine (`scad-*`, `geometry`, `mesher`, `mesh-io`) does not depend on the UI.
@@ -315,6 +317,19 @@ Principles:
   Three twisted extrusions of `crates/mesher/tests/fixtures/openscad.tsv`, recorded with 2026.10.22,
   were recorded again with 2026.12.22 on the user's decision: OpenSCAD seems to have changed its rule
   in between, and we follow the newer version (§16.6e).
+- 2026-12-24: **dependencies updated on branch `deps-update`** (from `m5-svg-dxf-import`): every crate to its
+  latest version (`egui`/`eframe` 0.38, `rfd` 0.18, `skrifa` 0.50, `wgpu` 31), Manifold 3.5.4 → **4.0.0**.
+  - Manifold 4: `shim.cpp` ported to the new C API; it keeps the 3.x behaviour where 4.0 changed it silently
+    (finest precision, degenerate triangles removed, divisions of partial revolves). Clipper2 (same version) is
+    now built on its own. Volumes and areas unchanged on 195 solids of the test corpus; faces are split along
+    other diagonals, so 8 geometry cases went from exact to equivalent, and fixture `inter` is approximate.
+  - `Manifold::minkowski_sum` 4.0.0 is 20-80 times slower with OpenSCAD's spheres: `mesher` sweeps the convex
+    operand itself (`sweep_convex`). This also fixes a wrong result we had: extra material when the convex
+    shape does not contain the origin (new case `mink_shape_off_origin`).
+  - wgpu 31: adapted copies of `eframe` and `egui-wgpu` in `third_party/`.
+  - Editor: the line numbers covered the first characters of every line (the left margin was ignored); fixed.
+  - Verified: 241 tests, clippy (also wasm32), web viewer build, text 239/239, params 17/17, geometry 118 cases
+    (43 exact, 75 equivalent, 0 failed), window looked at on the laptop (Intel GPU, Vulkan).
 
 ## Notes for the next milestones
 

@@ -16,6 +16,10 @@ const APPROXIMATE: &[(&str, &str)] = &[
     ("octa_def", "octa sphere interior points"),
     ("le_tw_default", "a few ulp-level vertex differences"),
     ("mink2d_nc", "2D minkowski of a non-convex polygon"),
+    (
+        "inter",
+        "Manifold 4 (OpenSCAD has 3.5) keeps two more vertices on straight edges",
+    ),
 ];
 
 fn render(code: &str) -> (Option<Mesh>, Vec<String>) {

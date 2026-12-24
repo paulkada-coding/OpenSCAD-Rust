@@ -460,11 +460,10 @@ fn build_job(
             },
             ..TextFormat::default()
         };
-        job.sections.push(LayoutSection {
-            leading_space: 0.0,
-            byte_range: ByteIndex(range.start)..ByteIndex(range.end),
+        job.sections.push(LayoutSection::new(
+            ByteIndex(range.start)..ByteIndex(range.end),
             format,
-        });
+        ));
     };
 
     let mut offset = 0;
@@ -796,13 +795,13 @@ impl Editor {
                     .interactive(editable)
                     .desired_width(f32::INFINITY)
                     .min_size(ui.available_size())
-                    .margin(egui::Margin {
+                    // `TextEdit::margin` is ignored when a frame is set.
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                         left: gutter as i8,
                         right: 4,
                         top: 2,
                         bottom: 2,
-                    })
-                    .frame(egui::Frame::NONE)
+                    }))
                     .layouter(&mut layouter)
                     .show(ui);
 

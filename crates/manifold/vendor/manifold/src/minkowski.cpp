@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "disjoint_sets.h"
 #include "execution_impl.h"
 #include "impl.h"
 #include "parallel.h"
@@ -31,7 +32,7 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
   // BatchBoolean (via the same ctx threaded into GetCsgLeafNode, which
   // routes into Boolean3's existing cancel checks). The per-hull work
   // itself is currently not interrupted -- granularity inside a batch
-  // is "one Manifold::Hull(simpleHull) call."
+  // is "one hull call."
   auto cancelled = [] {
     auto impl = std::make_shared<Impl>();
     impl->status_ = Error::Cancelled;
@@ -51,6 +52,17 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
   };
   if (IsCancelled(ctx)) return cancelled();
 
+  // The result has the finer precision of the two operands, including an
+  // empty result. A non-empty result ignores an empty operand.
+  const double relPrecision = std::min(relPrecision_, other.relPrecision_);
+
+  // Eroding an empty base must not return the other operand.
+  if (inset && IsEmpty()) {
+    auto result = std::make_shared<Impl>(*this);
+    result->relPrecision_ = relPrecision;
+    return Manifold(result);
+  }
+
   const Impl* aImpl = this;
   const Impl* bImpl = &other;
 
@@ -59,8 +71,8 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
 
   constexpr size_t BATCH_SIZE = 1000;
 
-  // If the convex manifold was supplied first, swap them!
-  if (aConvex && !bConvex) {
+  // Only the sum is commutative; erosion must preserve the first operand.
+  if (!inset && aConvex && !bConvex) {
     std::swap(aImpl, bImpl);
     std::swap(aConvex, bConvex);
   }
@@ -68,20 +80,55 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
   // Early-exit if either input is empty
   if (bImpl->IsEmpty()) {
     std::shared_ptr<Impl> result = std::make_shared<Impl>(*aImpl);
+    if (aImpl->IsEmpty()) result->relPrecision_ = relPrecision;
     return Manifold(result);
   }
-  if (aImpl->IsEmpty()) {
-    std::shared_ptr<Impl> result = std::make_shared<Impl>(*bImpl);
-    return Manifold(result);
-  }
+  // The hulls use the finer precision, so the Booleans that combine them do
+  // too.
+  auto hull = [relPrecision](const std::vector<vec3>& pts) {
+    auto impl = std::make_shared<Impl>();
+    impl->relPrecision_ = relPrecision;
+    impl->Hull(VecView<const vec3>(pts));
+    return Manifold(impl);
+  };
 
-  std::shared_ptr<Impl> aImplCopy = std::make_shared<Impl>(*aImpl);
-  Manifold a(aImplCopy);
   std::vector<Manifold> composedHulls;
-  // Reserve space: 1 for base + batches for non-convex cases
+  // Reserve for face batches; component seeds may require additional space.
   size_t numBatches = (aImpl->NumTri() + BATCH_SIZE - 1) / BATCH_SIZE;
   composedHulls.reserve(1 + numBatches);
-  composedHulls.push_back(a);
+  if (inset) {
+    composedHulls.push_back(Manifold(std::make_shared<Impl>(*aImpl)));
+  } else if (!aConvex && bConvex) {
+    // A translated by any point of B belongs to A + B; unshifted A may not.
+    Manifold a(std::make_shared<Impl>(*aImpl));
+    composedHulls.push_back(a.Translate(bImpl->vertPos_[0]));
+  }
+  if (!aConvex && !bConvex) {
+    // Face-pair sweeps do not fill components contained inside the other
+    // operand. Seed at a vertex of each boundary component, including cavity
+    // surfaces, so the sweep contains the initial volume as well as its walls.
+    auto addSeeds = [&composedHulls, inset](const Impl& source,
+                                            const Impl& shape) {
+      DisjointSets components(source.NumVert());
+      for (size_t edge = 0; edge < source.halfedge_.size(); ++edge) {
+        if (source.halfedge_.IsForward(edge)) {
+          components.unite(source.halfedge_.Start(edge),
+                           source.halfedge_.End(edge));
+        }
+      }
+      Manifold base(std::make_shared<Impl>(shape));
+      // Like the cutting hulls, erosion seeds must not add cutter properties.
+      if (inset && base.NumProp() > 0) base = base.SetProperties(0, nullptr);
+      for (size_t vert = 0; vert < source.NumVert(); ++vert) {
+        if (components.find(vert) == vert) {
+          composedHulls.push_back(base.Translate(source.vertPos_[vert]));
+        }
+      }
+    };
+    // Erosion sweeps B over A's boundary; only the sum is symmetric.
+    if (!inset) addSeeds(*bImpl, *aImpl);
+    addSeeds(*aImpl, *bImpl);
+  }
 
   // Convex-Convex Minkowski: Very Fast
   if (!inset && aConvex && bConvex) {
@@ -93,9 +140,10 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
       simpleHull.insert(simpleHull.end(), TransformIterator(verts.begin(), t),
                         TransformIterator(verts.end(), t));
     }
-    composedHulls.push_back(Manifold::Hull(simpleHull));
-    // Convex - Non-Convex Minkowski: Slower
-  } else if ((inset || !aConvex) && bConvex) {
+    composedHulls.push_back(hull(simpleHull));
+    // Hull each A face with all B vertices when B is convex. For erosion,
+    // convex A also permits this: A eroded by B equals A eroded by B's hull.
+  } else if (bConvex || (inset && aConvex)) {
     const size_t numTri = aImpl->NumTri();
     const VecView<vec3> verts = bImpl->vertPos_;
 
@@ -105,7 +153,7 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
       size_t numIter = std::min(numTri - offset, BATCH_SIZE);
       std::vector<Manifold> newHulls(numIter);
       for_each_n(autoPolicy(numIter, 100), countAt(0), numIter,
-                 [&newHulls, &aImpl, &verts, offset](const int iter) {
+                 [&newHulls, &aImpl, &verts, &hull, offset](const int iter) {
                    std::vector<vec3> simpleHull;
                    for (int i : {0, 1, 2}) {
                      const int edge = ((offset + iter) * 3) + i;
@@ -116,14 +164,14 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
                                        TransformIterator(verts.begin(), t),
                                        TransformIterator(verts.end(), t));
                    }
-                   newHulls[iter] = Manifold::Hull(simpleHull);
+                   newHulls[iter] = hull(simpleHull);
                  });
       composedHulls.push_back(evalBatch(std::move(newHulls), OpType::Add));
     }
     // Non-Convex - Non-Convex Minkowski: Very Slow
     // Process A faces sequentially with periodic batch reduction to balance
     // memory usage and performance.
-  } else if (!aConvex && !bConvex) {
+  } else {
     const size_t numTriA = aImpl->NumTri();
     const size_t numTriB = bImpl->NumTri();
 
@@ -161,8 +209,8 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
             vec3 b2 = bImpl->vertPos_[bImpl->halfedge_.Start((bFace * 3) + 1)];
             vec3 b3 = bImpl->vertPos_[bImpl->halfedge_.Start((bFace * 3) + 2)];
             faceHulls[bFace] =
-                Manifold::Hull({a1 + b1, a1 + b2, a1 + b3, a2 + b1, a2 + b2,
-                                a2 + b3, a3 + b1, a3 + b2, a3 + b3});
+                hull({a1 + b1, a1 + b2, a1 + b3, a2 + b1, a2 + b2, a2 + b3,
+                      a3 + b1, a3 + b2, a3 + b3});
           });
 
       // Collect non-empty hulls for this A face
@@ -194,7 +242,7 @@ Manifold Manifold::Impl::Minkowski(const Impl& other, bool inset,
   if (IsCancelled(ctx)) return cancelled();
   return evalBatch(std::move(composedHulls),
                    inset ? manifold::OpType::Subtract : manifold::OpType::Add)
-      .AsOriginal();
+      .AsOriginal(0);
 }
 
 }  // namespace manifold

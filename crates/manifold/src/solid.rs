@@ -641,3 +641,26 @@ impl Drop for VecGuard {
         unsafe { ffi::mshim_delete_manifold_vec(self.0.as_ptr()) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cxx_exceptions_become_panics() {
+        let result = std::panic::catch_unwind(|| {
+            // SAFETY: the shim reserves room for `n` solids before it reads the
+            // array, and no vector can hold `usize::MAX`: `std::length_error`
+            // is thrown (and caught by the shim) without touching the pointer.
+            let ptr = unsafe {
+                ffi::mshim_manifold_batch_boolean(std::ptr::null(), usize::MAX, c_int::from(false))
+            };
+            Manifold::from_raw(ptr, "batch_boolean")
+        });
+        let err = result.expect_err("expected a panic");
+        let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(msg.contains("C++ exception"), "{msg}");
+        // The library keeps working afterwards.
+        assert!((Manifold::cube(DVec3::ONE, false).volume() - 1.0).abs() < 1e-12);
+    }
+}
