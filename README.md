@@ -211,6 +211,7 @@ Third-party components included in the repository:
 | Component | Path | License |
 |---|---|---|
 | [Manifold](https://github.com/elalish/manifold) 4.0.0 | `crates/manifold/vendor/manifold` | Apache-2.0 |
+| Manifold 3.5.5, polygon triangulator only | `crates/manifold/vendor/manifold-3.5-triangulator` | Apache-2.0 |
 | [Clipper2](https://github.com/AngusJohnson/Clipper2) | `crates/manifold/vendor/clipper2` | BSL-1.0 |
 | [eframe and egui-wgpu](https://github.com/emilk/egui) 0.38.1, adapted to wgpu 31 | `third_party` | MIT OR Apache-2.0 |
 | [Liberation Fonts](https://github.com/liberationfonts/liberation-fonts) 2.00.1 | `crates/scad-font/fonts` | SIL OFL 1.1 |

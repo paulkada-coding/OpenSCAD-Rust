@@ -8,8 +8,12 @@
 //!   one OpenSCAD uses: `LICENSE` and `CPP/` without tests, examples and
 //!   utilities. Manifold itself no longer needs it since 4.0; the mesher's 2D
 //!   operations do (`src/clipper.rs`).
+//! - `manifold-3.5-triangulator/`: `src/polygon.cpp` of Manifold v3.5.5
+//!   (commit 32271a1a999ce721ffaf5ab10e9746ceeb696547), unmodified, with the
+//!   files it includes. OpenSCAD uses it to triangulate faces, see
+//!   `shim/triangulate.cpp`; follow OpenSCAD's version, not the kernel's.
 //!
-//! To upgrade, replace both trees from the new upstream tags and update the
+//! To upgrade, replace the first two trees from the new upstream tags and update the
 //! versions above (and in the crate docs).
 //!
 //! Manifold and Clipper2 are built with CMake (Release, static, single
@@ -88,6 +92,34 @@ fn main() {
         .define("MANIFOLD_DEBUG", "OFF")
         .define("MANIFOLD_DOWNLOADS", "OFF")
         .build();
+
+    // --- Manifold 3.5's triangulator (cc) ---
+    let triangulator_src = manifest.join("vendor").join("manifold-3.5-triangulator");
+    let mut triangulator = cc::Build::new();
+    triangulator
+        .cpp(true)
+        .std("c++17")
+        .opt_level(2)
+        // Kept apart from the kernel's classes of the same names.
+        .define("manifold", "manifold_3_5")
+        .define("linalg", "linalg_3_5")
+        .define("MANIFOLD_PAR", "-1")
+        .define("NDEBUG", None)
+        .define("NOMINMAX", None)
+        .include(triangulator_src.join("include"))
+        .include(triangulator_src.join("src"))
+        .file(triangulator_src.join("src").join("polygon.cpp"))
+        .file(triangulator_src.join("src").join("tree2d.cpp"))
+        .file(manifest.join("shim").join("triangulate.cpp"))
+        .warnings(false);
+    if msvc {
+        triangulator
+            .flag("/EHs")
+            .flag("/EHc-")
+            .flag("/bigobj")
+            .static_crt(false);
+    }
+    triangulator.compile("manifold_triangulator");
 
     // --- Exception-safe shim (cc) ---
     let mut shim = cc::Build::new();

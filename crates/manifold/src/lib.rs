@@ -155,6 +155,9 @@ pub fn revolve(
 /// the points of all `contours` concatenated in order; triangles are
 /// counter-clockwise. `epsilon` is the tolerance for slightly invalid
 /// input (negative: derived from the bounds).
+///
+/// This is the triangulator of Manifold 3.5.5, the version OpenSCAD uses:
+/// that of Manifold 4 picks other diagonals.
 pub fn triangulate<P: AsRef<[DVec2]>>(contours: &[P], epsilon: f64) -> Vec<[usize; 3]> {
     let lens: Vec<usize> = contours.iter().map(|c| c.as_ref().len()).collect();
     let pts: Vec<ffi::Vec2> = contours
@@ -173,10 +176,7 @@ pub fn triangulate<P: AsRef<[DVec2]>>(contours: &[P], epsilon: f64) -> Vec<[usiz
     let num_tri = unsafe { ffi::mshim_triangulation_num_tri(guard.0.as_ptr()) };
     let mut out = vec![0 as std::ffi::c_int; num_tri * 3];
     // SAFETY: `out` has room for the 3 * num_tri indices reported.
-    let ok = unsafe { ffi::mshim_triangulation_copy_out(guard.0.as_ptr(), out.as_mut_ptr()) };
-    if ok == 0 {
-        cxx_panic("triangulate");
-    }
+    unsafe { ffi::mshim_triangulation_copy_out(guard.0.as_ptr(), out.as_mut_ptr()) };
     out.as_chunks::<3>()
         .0
         .iter()
@@ -185,7 +185,7 @@ pub fn triangulate<P: AsRef<[DVec2]>>(contours: &[P], epsilon: f64) -> Vec<[usiz
 }
 
 /// Frees a triangulation returned by the shim.
-struct TriangulationGuard(NonNull<ffi::ManifoldTriangulation>);
+struct TriangulationGuard(NonNull<ffi::MshimTriangulation>);
 
 impl Drop for TriangulationGuard {
     fn drop(&mut self) {

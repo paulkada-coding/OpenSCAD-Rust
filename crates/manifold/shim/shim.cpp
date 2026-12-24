@@ -177,6 +177,9 @@ extern "C" {
 
 const char* mshim_last_error(void) noexcept { return g_last_error.c_str(); }
 
+// For triangulate.cpp.
+void mshim_set_error(const char* what) noexcept { SetError(what); }
+
 // ---------------------------------------------------------------------------
 // Manifold: lifetime and construction
 
@@ -479,36 +482,6 @@ ManifoldManifold* mshim_manifold_as_original(ManifoldManifold* m) noexcept {
 
 int mshim_manifold_original_id(ManifoldManifold* m, int* out) noexcept {
   return Try([&] { *out = manifold_original_id(m); });
-}
-
-// ---------------------------------------------------------------------------
-// Triangulation
-
-// `pts` holds all contours back to back; `lens[i]` is the point count of
-// contour i. Triangle indices refer to that concatenated point list.
-ManifoldTriangulation* mshim_triangulate(const ManifoldVec2* pts,
-                                         const size_t* lens, size_t n,
-                                         double epsilon) noexcept {
-  return New([&] {
-    OwnedPolygons polys = Polygons(pts, lens, n);
-    return manifold_triangulate(polys.p, epsilon);
-  });
-}
-
-size_t mshim_triangulation_num_tri(ManifoldTriangulation* t) noexcept {
-  return manifold_triangulation_num_tri(t);
-}
-
-// Copies 3 * num_tri vertex indices into `out`.
-int mshim_triangulation_copy_out(ManifoldTriangulation* t, int* out) noexcept {
-  return Try([&] {
-    std::copy_n(manifold_triangulation_tri_verts(t),
-                3 * manifold_triangulation_num_tri(t), out);
-  });
-}
-
-void mshim_delete_triangulation(ManifoldTriangulation* t) noexcept {
-  manifold_delete_triangulation(t);
 }
 
 // ---------------------------------------------------------------------------

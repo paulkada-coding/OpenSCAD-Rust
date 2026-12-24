@@ -63,7 +63,7 @@ crates/
   scad-font/       font discovery (`fontdb` + Liberation Sans SIL OFL), `rustybuzz` shaping, `skrifa` metrics and 2D outlines
   scad-eval/       interpreter, lexical scopes + dynamic `$` variables, cross-run `SourceCache`, `Value::Object`, builtins
   scadr/           OpenSCAD-compatible CLI (`-o x.csg|x.echo|x.param|x.stl|x.off`, `-p`, `-P`, `-L`, `-D`, `--enable=...`, exit codes and diagnostics)
-  manifold/        vendored Manifold v4.0.0 and Clipper2 2.0.1 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
+  manifold/        vendored Manifold v4.0.0, triangulator of v3.5.5 and Clipper2 2.0.1 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
   geometry/        indexed f64 mesh, Aabb, volume/area, sharp edges, CSG tree (`Node` with `source` + `root_call`) and `.csg` export
   mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import (STL/OFF/3MF, own SVG and DXF readers), triangle→source provenance with the chain of calls
   mesh-io/         STL (binary/ASCII, OpenSCAD format), OFF and 3MF (with colors; own small ZIP module), reading and writing; later OBJ, SVG/DXF import
@@ -330,6 +330,20 @@ Principles:
   - Editor: the line numbers covered the first characters of every line (the left margin was ignored); fixed.
   - Verified: 241 tests, clippy (also wasm32), web viewer build, text 239/239, params 17/17, geometry 118 cases
     (43 exact, 75 equivalent, 0 failed), window looked at on the laptop (Intel GPU, Vulkan).
+- 2026-12-24: `deps-update` (with `m5-svg-dxf-import`) merged into `main` and pushed; CI green. The user tried the app.
+- 2026-12-24: **Manifold 4 checked on BOSL2, on branch `openscad-triangulator`** (laptop; BOSL2 clone of 2026-12-18,
+  OpenSCAD 2026.12.22). Regression tests 1041/1046, same with both kernels. Documentation examples (2,622):
+  90.4% exact or equivalent with Manifold 3.5.4, 89.8% with 4.0 (89.9% without two timeouts
+  due only to the loaded PC: 20 s with every engine when run alone).
+  - Faces are triangulated again with **Manifold 3.5.5's ear clipper** (`vendor/manifold-3.5-triangulator`,
+    `shim/triangulate.cpp`): that of 4.0 picks other diagonals, which changed the volume of curved faces
+    (`nurbs__080`). Follow OpenSCAD's version for it.
+  - Accepted difference: 4.0 merges solids whose gap is only rounding (below about 1e-12 of their size), where
+    3.5 and OpenSCAD keep two touching shells with a double wall. Same volume, smaller area. This
+    explains most of the 20 examples that fail only with 4.0 (checked on two cubes at decreasing distances; the
+    examples were judged from their metrics, not one by one). `vnf__089` is a deliberately invalid solid.
+  - Not triaged: the 58 `nurbs` failures (new in the BOSL2 clone), present with both kernels.
+  - Version bumped to **0.3.0**.
 
 ## Notes for the next milestones
 
@@ -387,7 +401,7 @@ The `out/` folder is ignored by git: use it for temporary output.
   the session sandbox: delete scratch files with Bash `rm`.
 - Third PC, the user's laptop (`IVAN-LAPTOP`, Windows 11 Home, 6 logical CPUs), set up on 2026-12-24:
   Rust 1.99.1, VS Build Tools 2022, CMake 4.5.2, Python 3.15, OpenSCAD Nightly **2026.12.22** (same path).
-  It only has Visual Studio 2022. A first full build takes 5-10 minutes. No BOSL2/MCAD clones there.
+  It only has Visual Studio 2022. A first full build takes 5-10 minutes. Libraries: `D:\Software\OpenSCAD-libraries\{BOSL2,MCAD}`.
   The recorded expected files come from 2026.10.22: add new cases with `--filter` only.
 - Windows 11 Pro, PowerShell 5.1 shell.
 - GPU: NVIDIA GeForce RTX 5080 + integrated AMD Radeon.

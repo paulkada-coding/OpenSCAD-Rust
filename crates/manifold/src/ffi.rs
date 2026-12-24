@@ -37,9 +37,9 @@ pub struct ManifoldPolygons {
     _private: [u8; 0],
 }
 
-/// Opaque `ManifoldTriangulation` (a `std::vector<manifold::ivec3>`).
+/// Opaque `MshimTriangulation` (see `shim/triangulate.cpp`).
 #[repr(C)]
-pub struct ManifoldTriangulation {
+pub struct MshimTriangulation {
     _private: [u8; 0],
 }
 
@@ -231,10 +231,10 @@ unsafe extern "C" {
         lens: *const usize,
         n: usize,
         epsilon: f64,
-    ) -> *mut ManifoldTriangulation;
-    pub fn mshim_triangulation_num_tri(t: *mut ManifoldTriangulation) -> usize;
-    pub fn mshim_triangulation_copy_out(t: *mut ManifoldTriangulation, out: *mut c_int) -> c_int;
-    pub fn mshim_delete_triangulation(t: *mut ManifoldTriangulation);
+    ) -> *mut MshimTriangulation;
+    pub fn mshim_triangulation_num_tri(t: *mut MshimTriangulation) -> usize;
+    pub fn mshim_triangulation_copy_out(t: *mut MshimTriangulation, out: *mut c_int);
+    pub fn mshim_delete_triangulation(t: *mut MshimTriangulation);
 
     // Clipper2 on integer coordinates
     pub fn mshim_clip_boolean(
