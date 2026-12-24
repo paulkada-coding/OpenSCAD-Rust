@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "exit_code": 0,
+  "top_level": null,
+  "log": "WARNING: Can't open DXF file 'data/nothing.dxf'.\n",
+  "geometry": {
+    "triangles": 132,
+    "vertices": 76,
+    "volume": 294.5608506202698,
+    "area": 768.3474094503309,
+    "bbox_min": [0, -13.4150390625, 0],
+    "bbox_max": [110, 13.4150390625, 1],
+    "manifold": true,
+    "open_edges": 0,
+    "nonmanifold_edges": 0,
+    "degenerate_triangles": 0,
+    "components": 7,
+    "euler": 10,
+    "genus": -4,
+    "vertex_hash": "fnv1a64:ed73b4d18a018025",
+    "triangle_hash": "fnv1a64:0374f628d47e4af1"
+  }
+}

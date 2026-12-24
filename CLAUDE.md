@@ -64,7 +64,7 @@ crates/
   scadr/           OpenSCAD-compatible CLI (`-o x.csg|x.echo|x.param|x.stl|x.off`, `-p`, `-P`, `-L`, `-D`, `--enable=...`, exit codes and diagnostics)
   manifold/        vendored Manifold v3.5.4 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
   geometry/        indexed f64 mesh, Aabb, volume/area, sharp edges, CSG tree (`Node` with `source` + `root_call`) and `.csg` export
-  mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import, triangle→source provenance with the chain of calls
+  mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import (STL/OFF/3MF, own SVG and DXF readers), triangle→source provenance with the chain of calls
   mesh-io/         STL (binary/ASCII, OpenSCAD format), OFF and 3MF (with colors; own small ZIP module), reading and writing; later OBJ, SVG/DXF import
   render/          offscreen wgpu Scene (MSAA 4x, sRGB encode pass), Z-up OrbitCamera, picking rays, selection highlight, headless rendering → PNG (native only); builds for wasm32 (WebGPU/WebGL 2)
   viewer/          egui viewport widget (Scene + camera + mouse + picking rays), shared by `app` and `web-viewer`
@@ -75,7 +75,7 @@ installer/         Inno Setup script (`OpenSCAD-Rust.iss`: per-user install, opt
 tools/
   compat-runner/   automatic parallel comparison with OpenSCAD Nightly's expected outputs (text, `--params`, `--geometry`, `--scadtest <library>`)
 examples/          sample .scad files (+ STL generated with OpenSCAD)
-tests/compat/      text suite (236 `.csg`/`.log` cases) + `params/` (17 `.param`/`.log` cases) + `geometry/` (103 cases with OpenSCAD mesh metrics)
+tests/compat/      text suite (239 `.csg`/`.log` cases) + `params/` (17 `.param`/`.log` cases) + `geometry/` (117 cases with OpenSCAD mesh metrics)
 ```
 
 Rendering notes:
@@ -101,7 +101,7 @@ Principles:
 2. [x] **Language** — parser, expressions, functions, modules, `echo`, tests vs OpenSCAD (**215/215 — 100%**)
 3. [x] **First render** — 3D primitives, transformations, Manifold booleans, STL export (**99/100 geometry cases**)
 4. [x] **Customizer** — parameters from `// [min:step:max]` comments, `.param` export (**17/17 — 100%**), sliders, `<stem>.json` presets (`-p`/`-P`), live debounced rendering, CST "Apply to file" (merged 2026-11-01)
-5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28). Missing: SVG/DXF/OBJ import, PNG surface, `linear_extrude` subdivision rule with non-uniform scale, "octa" sphere with `$fn > 12`
+5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
 8. [ ] **Direct modelling**
@@ -303,6 +303,18 @@ Principles:
 - 2026-11-29: `viewport-colors` and `m6-bosl2-geometry` merged into `main` (fast-forward) without
   a prior try in the app, on the user's request; version bumped to **0.2.1** and tagged `v0.2.1`
   (the user can test the in-app update from an installed v0.2.0).
+- 2026-12-24: **SVG and DXF import on branch `m5-svg-dxf-import`** (on the user's laptop, see
+  "Development environment"). `mesher`: own readers `svg.rs` (on `roxmltree`) and `dxf.rs`, with the
+  rules observed on about 600 probe files run through OpenSCAD (`docs/openscad-behavior.md` §16.6c-d);
+  `import()` gained `id`, `layer`, `dpi`, `center`, `origin`, `scale`. `manifold`: `clipper::stroke` (open
+  path offsetting) in the shim. `linear_extrude` edge subdivision rule found (§16.6e): `lex_scale_vector`
+  passes, no geometry case fails any more. App: imported files are watched too (automatic reload when a
+  drawing changes). Not read, like OpenSCAD: SVG text and style sheets, DXF `POLYLINE`/`SPLINE`/`TEXT` and
+  bulges. Open: DXF outlines where more than two segments meet at a point. Text 239/239, params
+  17/17, geometry **117 cases: 51 exact, 66 equivalent, 0 failed**. (The 51/60/1 noted above for `m6-bosl2-geometry` was 51/58/1: 110 cases.)
+  Three twisted extrusions of `crates/mesher/tests/fixtures/openscad.tsv`, recorded with 2026.10.22,
+  were recorded again with 2026.12.22 on the user's decision: OpenSCAD seems to have changed its rule
+  in between, and we follow the newer version (§16.6e).
 
 ## Notes for the next milestones
 
@@ -358,6 +370,10 @@ The `out/` folder is ignored by git: use it for temporary output.
   Libraries: `D:\Software\Personal\OpenSCAD-libraries\{BOSL2,MCAD}` (git clones).
   The `Remove-Item` PowerShell cmdlet is blocked on paths under `C:\Program…`-like prefixes by
   the session sandbox: delete scratch files with Bash `rm`.
+- Third PC, the user's laptop (`IVAN-LAPTOP`, Windows 11 Home, 6 logical CPUs), set up on 2026-12-24:
+  Rust 1.99.1, VS Build Tools 2022, CMake 4.5.2, Python 3.15, OpenSCAD Nightly **2026.12.22** (same path).
+  It only has Visual Studio 2022. A first full build takes 5-10 minutes. No BOSL2/MCAD clones there.
+  The recorded expected files come from 2026.10.22: add new cases with `--filter` only.
 - Windows 11 Pro, PowerShell 5.1 shell.
 - GPU: NVIDIA GeForce RTX 5080 + integrated AMD Radeon.
 - Rust 1.99.1 stable, `x86_64-pc-windows-msvc` toolchain (clippy, rustfmt included).

@@ -1,0 +1,33 @@
+{
+  "format": 1,
+  "exit_code": 0,
+  "top_level": null,
+  "log": "WARNING: Invalid dpi value giving, using default of undef dpi. Value must be positive and >= 0.001, file import_svg_missing.scad, import() at line import_svg_missing.scad\nERROR: Can't open file 'data/nothing.svg', import() at line 2\nWARNING: import() filter layer = \"Nope\" did not match anything in file import_svg_missing.scad, line 3\n",
+  "geometry": {
+    "triangles": 12,
+    "vertices": 8,
+    "volume": 309.6768000469327,
+    "area": 690.4736000986337,
+    "bbox_min": [0, 22.859999999403954, 0],
+    "bbox_max": [20.320000000298023, 38.100000001490116, 1],
+    "manifold": true,
+    "open_edges": 0,
+    "nonmanifold_edges": 0,
+    "degenerate_triangles": 0,
+    "components": 1,
+    "euler": 2,
+    "genus": 0,
+    "vertex_hash": "fnv1a64:1232fcd04a853e8d",
+    "triangle_hash": "fnv1a64:9fc87c31ed8860d5",
+    "vertex_list": [
+      [0, 22.86, 0],
+      [0, 22.86, 1],
+      [0, 38.1, 0],
+      [0, 38.1, 1],
+      [20.32, 22.86, 0],
+      [20.32, 22.86, 1],
+      [20.32, 38.1, 0],
+      [20.32, 38.1, 1]
+    ]
+  }
+}

@@ -446,7 +446,12 @@ fn export_geometry(
             mesher::Level::Error => "ERROR",
         };
         let location = diagnostic.source.map_or_else(String::new, |s| {
-            evaluator.location(s.file, TextRange::new(s.start.into(), s.end.into()))
+            let in_file = evaluator.location(s.file, TextRange::new(s.start.into(), s.end.into()));
+            let line = evaluator
+                .files()
+                .get(s.file as usize)
+                .map_or(0, |f| f.index.line(s.start.into()));
+            diagnostic.location(in_file, line)
         });
         eprintln!("{label}: {}{location}", diagnostic.text);
     }

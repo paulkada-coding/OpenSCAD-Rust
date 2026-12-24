@@ -1,12 +1,18 @@
-//! `import()` (STL, OFF) and `surface()` (heightmap `.dat`).
+//! `import()` (STL, OFF, 3MF, SVG, DXF) and `surface()` (heightmap `.dat`).
 
 use std::path::{Path, PathBuf};
 
 use geometry::csg::{Node, NodeKind, SourceRef};
-use geometry::glam::{DMat4, DVec3};
+use geometry::glam::{DMat4, DVec2, DVec3};
 
-use crate::eval::{Evaluator, Geom};
+use manifold::FillRule;
+
+use crate::dxf::{self, DxfOptions};
+use crate::eval::{Evaluator, Geom, planar_geom};
+use crate::planar::Planar;
 use crate::polyset::PolySet;
+use crate::svg::{self, SvgOptions};
+use crate::{Level, Place};
 
 /// Resolves `file` against the directory of the source file containing the
 /// call; returns the path and its OpenSCAD-style display form.
@@ -14,7 +20,12 @@ fn resolve(ev: &Evaluator, source: Option<SourceRef>, file: &str) -> (PathBuf, S
     let dir = source
         .and_then(|s| ev.files().get(s.file as usize))
         .and_then(|p| p.parent())
-        .map(Path::to_path_buf);
+        // Messages show the whole path, also for `scadr model.scad`.
+        .map(|dir| match std::env::current_dir() {
+            Ok(cwd) if dir.as_os_str().is_empty() => cwd,
+            Ok(cwd) => cwd.join(dir),
+            Err(_) => dir.to_path_buf(),
+        });
     let path = Path::new(file);
     match dir {
         Some(dir) if !path.is_absolute() => {
@@ -36,6 +47,7 @@ pub fn import(ev: &mut Evaluator, node: &Node) -> Geom {
     };
     let src = node.source;
     let (path, display) = resolve(ev, src, file);
+    ev.imported_files.push(path.clone());
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -92,7 +104,12 @@ pub fn import(ev: &mut Evaluator, node: &Node) -> Geom {
     match ext.as_str() {
         "stl" | "off" | "3mf" => {
             if !path.is_file() {
-                ev.warn(format!("Can't open import file '{display}'"), src);
+                ev.diagnose(
+                    Level::Warning,
+                    format!("Can't open import file '{display}'"),
+                    src,
+                    Place::Import,
+                );
                 return Geom::Empty;
             }
             match read(&path) {
@@ -103,7 +120,9 @@ pub fn import(ev: &mut Evaluator, node: &Node) -> Geom {
                 }
             }
         }
-        "svg" | "dxf" | "obj" | "amf" | "png" => {
+        "svg" => import_svg(ev, node, &path, &display),
+        "dxf" => import_dxf(ev, node, &path, &display),
+        "obj" | "amf" | "png" => {
             ev.warn(
                 format!("import() of .{ext} files is not supported yet: '{display}'"),
                 src,
@@ -111,13 +130,116 @@ pub fn import(ev: &mut Evaluator, node: &Node) -> Geom {
             Geom::Empty
         }
         _ => {
-            ev.error(
+            ev.diagnose(
+                Level::Error,
                 format!("Unsupported file format while trying to import file '\"{file}\"'"),
                 src,
+                Place::Import,
             );
             Geom::Empty
         }
     }
+}
+
+fn import_svg(ev: &mut Evaluator, node: &Node, path: &Path, display: &str) -> Geom {
+    let NodeKind::Import {
+        id,
+        layer,
+        dpi,
+        center,
+        tessellation,
+        ..
+    } = &node.kind
+    else {
+        return Geom::Empty;
+    };
+    let src = node.source;
+    let Ok(bytes) = std::fs::read(path) else {
+        let text = format!("Can't open file '{display}'");
+        ev.diagnose(Level::Error, text, src, Place::Import);
+        return Geom::Empty;
+    };
+    // `origin` and `scale` have no effect on SVG files.
+    let options = SvgOptions {
+        id: id.as_deref(),
+        layer: layer.as_deref(),
+        dpi: dpi.unwrap_or(72.0),
+        tessellation: *tessellation,
+    };
+    let Ok(svg) = svg::read(&String::from_utf8_lossy(&bytes), &options) else {
+        let text = format!("Error parsing file '{display}'");
+        ev.diagnose(Level::Error, text, src, Place::Import);
+        return Geom::Empty;
+    };
+    if !svg.matched {
+        let filters: Vec<String> = [("id", id), ("layer", layer)]
+            .into_iter()
+            .filter_map(|(name, value)| Some(format!("{name} = \"{}\"", value.as_ref()?)))
+            .collect();
+        let filters = filters.join(", ");
+        ev.warn(
+            format!("import() filter {filters} did not match anything"),
+            src,
+        );
+    }
+    let bounds = (!svg.region.is_empty()).then(|| svg.region.bounds());
+    planar_geom(centered(svg.region, bounds.filter(|_| *center)))
+}
+
+fn import_dxf(ev: &mut Evaluator, node: &Node, path: &Path, display: &str) -> Geom {
+    let NodeKind::Import {
+        file,
+        layer,
+        origin,
+        scale,
+        center,
+        tessellation,
+        ..
+    } = &node.kind
+    else {
+        return Geom::Empty;
+    };
+    let src = node.source;
+    let Ok(bytes) = std::fs::read(path) else {
+        let text = format!("Can't open DXF file '{display}'.");
+        ev.diagnose(Level::Warning, text, src, Place::Hidden);
+        return Geom::Empty;
+    };
+    let options = DxfOptions {
+        layer: layer.as_deref().filter(|l| !l.is_empty()),
+        origin: *origin,
+        scale: *scale,
+        tessellation: *tessellation,
+    };
+    let mut dxf = dxf::read(&String::from_utf8_lossy(&bytes), &options);
+    // The same import repeated (a module called twice) complains once.
+    if !ev.first_import(node) {
+        dxf.problems.clear();
+        dxf.unsupported.clear();
+    }
+    for problem in &dxf.problems {
+        let text = format!("{problem}{display}'");
+        ev.diagnose(Level::Warning, text, src, Place::Hidden);
+    }
+    for (kind, count) in &dxf.unsupported {
+        let place = match options.layer {
+            Some(layer) => format!("in layer '{layer}' of {file}"),
+            None => format!("in \"{file}\"."),
+        };
+        let text = format!("Unsupported DXF Entity '{kind}' ({count}) {place}");
+        ev.diagnose(Level::Warning, text, src, Place::Hidden);
+    }
+    let region = Planar::from_contours(&dxf.contours, FillRule::EvenOdd);
+    planar_geom(centered(region, dxf.bounds.filter(|_| *center)))
+}
+
+/// Moves the middle of `bounds` to the origin (`center = true`).
+fn centered(mut region: Planar, bounds: Option<(DVec2, DVec2)>) -> Planar {
+    if let Some((min, max)) = bounds {
+        let shift = -(min + max) / 2.0;
+        region.transform(&DMat4::from_translation(shift.extend(0.0)));
+    }
+    region
 }
 
 /// `surface()` from a text heightmap: rows along +Y, columns along +X,
@@ -129,6 +251,7 @@ pub fn surface(ev: &mut Evaluator, node: &Node) -> Geom {
     };
     let src = node.source;
     let (path, display) = resolve(ev, src, file);
+    ev.imported_files.push(path.clone());
     let Ok(text) = std::fs::read_to_string(&path) else {
         ev.warn(format!("The file '{display}' couldn't be opened."), src);
         return Geom::Empty;

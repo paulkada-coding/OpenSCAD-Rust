@@ -218,7 +218,7 @@ fn run_job(job: &Job, cache: &SourceCache) -> JobResult {
                         .files()
                         .get(s.file as usize)
                         .map_or(0, |f| f.index.line(s.start.into()));
-                    location_suffix(&evaluator, s.file, line)
+                    diagnostic.location(location_suffix(&evaluator, s.file, line), line)
                 });
                 let (kind, label) = match diagnostic.level {
                     mesher::Level::Warning => (LineKind::Warning, "WARNING"),
@@ -235,6 +235,14 @@ fn run_job(job: &Job, cache: &SourceCache) -> JobResult {
                     kind,
                     text: format!("{label}: {}{location}", diagnostic.text),
                 });
+            }
+            // Drawings and meshes: missing ones count too, they may appear.
+            for path in &output.imported_files {
+                if !result.dependencies.iter().any(|(p, _)| p == path) {
+                    result
+                        .dependencies
+                        .push((path.clone(), modified_time(path)));
+                }
             }
             result.provenance = Provenance::take(&mut output, &evaluator);
             result.output = Some(output);
@@ -340,6 +348,20 @@ mod tests {
         assert!(
             texts.iter().all(|(_, m, _)| !m.starts_with("ECHO")),
             "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn imported_files_are_watched() {
+        let result = run("import(\"none.svg\"); import(\"none.svg\"); import(\"none.dxf\");\n");
+        let names: Vec<_> = result
+            .dependencies
+            .iter()
+            .map(|(p, time)| (p.file_name().unwrap().to_str().unwrap(), time.is_some()))
+            .collect();
+        assert_eq!(
+            names,
+            [("t.scad", false), ("none.svg", false), ("none.dxf", false)]
         );
     }
 

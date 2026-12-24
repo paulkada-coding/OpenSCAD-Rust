@@ -301,6 +301,7 @@ fn describe(kind: &NodeKind) -> String {
         }
         NodeKind::Import {
             file,
+            id,
             layer,
             origin,
             dpi,
@@ -311,6 +312,9 @@ fn describe(kind: &NodeKind) -> String {
             timestamp,
         } => {
             let mut s = format!("import(file = \"{file}\"");
+            if let Some(id) = id {
+                let _ = write!(s, ", id = \"{id}\"");
+            }
             if let Some(layer) = layer {
                 let _ = write!(s, ", layer = \"{layer}\"");
             }

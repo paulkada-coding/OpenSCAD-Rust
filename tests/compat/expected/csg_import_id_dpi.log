@@ -1,0 +1,1 @@
+WARNING: Invalid dpi value giving, using default of undef dpi. Value must be positive and >= 0.001, file csg_import_id_dpi.scad, import() at line csg_import_id_dpi.scad

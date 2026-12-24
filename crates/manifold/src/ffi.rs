@@ -254,6 +254,7 @@ unsafe extern "C" {
         n: usize,
         delta: f64,
         join: c_int,
+        end: c_int,
         miter_limit: f64,
         arc_tolerance: f64,
     ) -> *mut MshimPaths64;

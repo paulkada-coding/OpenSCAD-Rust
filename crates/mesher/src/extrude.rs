@@ -127,49 +127,64 @@ fn default_slices(region: &Planar, p: &LinearParams, scale: DVec2) -> u32 {
     clamp_count(n).max(1)
 }
 
-/// Subdivisions of a profile edge on curved walls: `$fs` along the edge
-/// (longest of its bottom and top copies), capped by the edge's share of
-/// the contour's total fragment budget (`$fn` or `360 / $fa`).
-fn edge_segments(len: f64, perimeter: f64, p: &LinearParams) -> u32 {
-    let seg = &p.tessellation;
-    if perimeter <= 0.0 {
-        return 1;
+/// Shares `total` pieces among the edges of a contour in proportion to their
+/// lengths, at least one each (fitted to OpenSCAD's output: Webster's method,
+/// the next piece goes to the edge with the largest length / (pieces + 1/2)).
+/// Edges that tie within 0.1% and cannot all get one take turns evenly
+/// around the contour.
+fn share_pieces(lengths: &[f64], total: u32) -> Vec<u32> {
+    const TIE: f64 = 1.0 - 1e-3;
+    let mut counts = vec![1; lengths.len()];
+    let mut left = (total as usize).saturating_sub(lengths.len());
+    while left > 0 {
+        let claim = |e: usize| lengths[e] / (f64::from(counts[e]) + 0.5);
+        let largest = (0..lengths.len()).map(claim).fold(0.0, f64::max);
+        if largest <= 0.0 {
+            break;
+        }
+        let tied: Vec<usize> = (0..lengths.len())
+            .filter(|&e| claim(e) >= largest * TIE)
+            .collect();
+        let given = left.min(tied.len());
+        for k in 0..given {
+            counts[tied[k * tied.len() / given]] += 1;
+        }
+        left -= given;
     }
-    let total = if seg.fn_ > 0.0 {
-        seg.fn_.max(3.0)
-    } else {
-        360.0 / seg.fa
-    };
-    let budget = (total * len / perimeter).floor();
-    let n = if seg.fn_ > 0.0 {
-        budget
-    } else {
-        (len / seg.fs).round().min(budget)
-    };
-    clamp_count(n).max(1)
+    counts
 }
 
-/// Subdivision count of every edge of every contour (1: none).
+/// Subdivision count of every edge of every contour (1: none). Each contour
+/// gets `segments` pieces if given; else, on curved walls, `$fn` pieces, or
+/// pieces up to `$fs` long but no more than `360 / $fa`. What counts is the
+/// longest of an edge's bottom and top copies.
 fn edge_counts(region: &Planar, p: &LinearParams, scale: DVec2) -> Vec<Vec<u32>> {
-    let curved = is_curved(p) && p.segments.is_none();
+    let seg = &p.tessellation;
+    let curved = is_curved(p);
     region
         .contours
         .iter()
         .map(|c| {
-            if !curved {
-                return vec![1; c.len()];
-            }
             let lengths: Vec<f64> = (0..c.len())
                 .map(|k| {
                     let d = c[(k + 1) % c.len()] - c[k];
                     d.length().max((d * scale).length())
                 })
                 .collect();
-            let perimeter: f64 = lengths.iter().sum();
-            lengths
-                .into_iter()
-                .map(|len| edge_segments(len, perimeter, p))
-                .collect()
+            let total = match p.segments {
+                Some(n) => n,
+                None if !curved => 0.0,
+                None if seg.fn_ > 0.0 => seg.fn_.max(3.0),
+                None => {
+                    let most = (360.0 / seg.fa).ceil().max(3.0);
+                    let by_length = lengths.iter().map(|len| (len / seg.fs).ceil().max(1.0));
+                    if by_length.clone().sum::<f64>() <= most {
+                        return by_length.map(clamp_count).collect();
+                    }
+                    most
+                }
+            };
+            share_pieces(&lengths, clamp_count(total))
         })
         .collect()
 }
@@ -425,6 +440,22 @@ mod tests {
         let m = pyramid.to_manifold().unwrap();
         assert!((m.volume() - 6.0).abs() < 1e-9);
         assert_eq!(m.bounds().min.z, -1.5);
+    }
+
+    #[test]
+    fn pieces_are_shared_like_openscad() {
+        // Counts read from OpenSCAD's output.
+        assert_eq!(share_pieces(&[10.0, 8.0, 10.0, 8.0], 17), [5, 4, 4, 4]);
+        assert_eq!(share_pieces(&[10.0, 4.0, 10.0, 4.0], 11), [4, 2, 4, 1]);
+        assert_eq!(share_pieces(&[3.827; 8], 11), [2, 1, 2, 1, 1, 2, 1, 1]);
+        assert_eq!(share_pieces(&[7.654; 8], 30), [4, 4, 4, 3, 4, 4, 4, 3]);
+        // Different edges with the same claim take turns too.
+        let lengths = [2.0, 1.0, 1.0, 2.0, 3.0, 1.0];
+        assert_eq!(share_pieces(&lengths, 15), [3, 2, 1, 3, 5, 1]);
+        // Never fewer than one each.
+        assert_eq!(share_pieces(&[5.0, 1.0, 5.0], 2), [1, 1, 1]);
+        assert_eq!(share_pieces(&[0.0, 0.0], 9), [1, 1]);
+        assert_eq!(share_pieces(&[], 9), []);
     }
 
     #[test]

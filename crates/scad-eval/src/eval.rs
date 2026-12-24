@@ -690,6 +690,18 @@ impl Evaluator {
         self.message(Level::Warning, text, Some(span));
     }
 
+    /// A warning printed without ` in file …, line …`.
+    pub(crate) fn warning_unlocated(&mut self, text: impl Into<String>) {
+        self.message(Level::Warning, text, None);
+    }
+
+    /// Name of the current file as shown in messages.
+    pub(crate) fn file_display(&self) -> String {
+        self.files
+            .get(self.file as usize)
+            .map_or_else(String::new, |f| f.display.to_string())
+    }
+
     pub(crate) fn error(&self, text: impl Into<String>, span: Span) -> EvalError {
         let mut error = EvalError::new(text, self.file, Some(span));
         error.trace = self.format_trace();

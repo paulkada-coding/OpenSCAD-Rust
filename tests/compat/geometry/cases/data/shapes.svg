@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:xlink="http://www.w3.org/1999/xlink" width="100mm" height="80mm" viewBox="0 0 100 80">
+  <rect x="5" y="5" width="20" height="10" fill="none" stroke="black"/>
+  <rect x="30" y="5" width="20" height="14" rx="4" ry="6"/>
+  <circle cx="65" cy="12" r="7"/>
+  <ellipse cx="85" cy="12" rx="10" ry="5"/>
+  <polygon points="15,25 5,45 25,32 5,32 25,45"/>
+  <polyline points="30,30 45,30 38,42" fill="none" stroke="black" stroke-width="2"/>
+  <line x1="50" y1="30" x2="60" y2="40" style="stroke:#000;stroke-width:3;stroke-linecap:square"/>
+  <path d="M65 30h15v15h-15zm4 4v7h7v-7z"/>
+  <path d="M85 30 h10 v10" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <g transform="translate(20 60) rotate(30) scale(2,1)"><rect width="8" height="8" transform="skewX(20)"/></g>
+  <rect x="60" y="55" width="10" height="10" style="display:none"/>
+  <defs><g id="tab"><rect width="5" height="8"/></g></defs>
+  <use xlink:href="#tab" x="60" y="60"/><use xlink:href="#tab" x="70" y="60" transform="rotate(10)"/>
+</svg>

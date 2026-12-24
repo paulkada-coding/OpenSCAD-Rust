@@ -55,6 +55,25 @@ impl Join {
     }
 }
 
+/// Treatment of the two ends of an open path in [`stroke`] (Clipper2
+/// `EndType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum End {
+    Butt,
+    Square,
+    Round,
+}
+
+impl End {
+    fn code(self) -> c_int {
+        match self {
+            Self::Butt => 2,
+            Self::Square => 3,
+            Self::Round => 4,
+        }
+    }
+}
+
 fn fill_code(fill: FillRule) -> c_int {
     match fill {
         FillRule::EvenOdd => 0,
@@ -140,6 +159,38 @@ pub fn offset(
     miter_limit: f64,
     arc_tolerance: f64,
 ) -> Vec<Path64> {
+    // Clipper2 `EndType::Polygon`.
+    offset_paths(paths, delta, join, 0, miter_limit, arc_tolerance)
+}
+
+/// Outline of open paths drawn with a pen of width `2 * half_width`.
+/// `miter_limit` and `arc_tolerance` as in [`offset`].
+pub fn stroke(
+    paths: &[Path64],
+    half_width: f64,
+    join: Join,
+    end: End,
+    miter_limit: f64,
+    arc_tolerance: f64,
+) -> Vec<Path64> {
+    offset_paths(
+        paths,
+        half_width,
+        join,
+        end.code(),
+        miter_limit,
+        arc_tolerance,
+    )
+}
+
+fn offset_paths(
+    paths: &[Path64],
+    delta: f64,
+    join: Join,
+    end: c_int,
+    miter_limit: f64,
+    arc_tolerance: f64,
+) -> Vec<Path64> {
     let (pts, lens) = flatten(paths);
     // SAFETY: `pts` holds 2 * sum(lens) coordinates; the shim copies them.
     let raw = unsafe {
@@ -149,6 +200,7 @@ pub fn offset(
             lens.len(),
             delta,
             join.code(),
+            end,
             miter_limit,
             arc_tolerance,
         )

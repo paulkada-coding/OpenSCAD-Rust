@@ -946,7 +946,10 @@ surface(file = "data/surf.dat", center = true, invert = true, convexity = 2) →
 ```
 `file` is the path as written. `timestamp` = file modification timestamp (quirky negative value on
 Windows, e.g. `-4644214685`), `0` if the file does not exist; no warning for missing files in CSG export.
-`dpi` appears only for `.svg` (when given), `layer` only when given. `surface`'s `convexity` is not printed.
+`dpi` appears only for `.svg` (when given), `id` and `layer` only when given (`id` first; an empty string
+is printed too). `scale <= 0` becomes 1. A `dpi` below 0.001 becomes 72 with `WARNING: Invalid dpi value
+giving, using default of undef dpi. Value must be positive and >= 0.001, file x.scad, import() at line
+x.scad` (sic, without the usual location). `surface`'s `convexity` is not printed. Case `csg_import_id_dpi`.
 
 ### 14.11 Special Variables in Primitives
 
@@ -1161,6 +1164,84 @@ model without `color()` prints with a single filament. No `p:UUID`, `Application
 project, and the object is named after the input file. `mesh_io::read_3mf` (used by the app to open
 `.3mf` files) converts to millimeters and follows the production extension's `p:path` parts written
 by slicers; the `import()` path keeps the file's unit like OpenSCAD.
+
+### 16.6c SVG Import
+
+Observed with OpenSCAD 2026.12.22 on about 430 small files (cases `import_svg_*`). The result is 2D.
+
+- **Page.** Y is flipped and the bottom of the page is y = 0. Without a `viewBox` one user unit is one
+  millimeter. With one, it is scaled to the page's `width`/`height`: no unit → 1/`dpi` inch (`dpi`
+  defaults to 72), `px` = 1/96 inch, `mm`, `cm`, `in`, `pt`, `pc`, `%` of the viewBox; `em`/`ex` and a missing
+  size → the viewBox in millimeters. `preserveAspectRatio` is respected. `y = H - (oy + (y + vy) * s)`: the
+  viewBox's vertical offset has the wrong sign (OpenSCAD's quirk, reproduced).
+- `origin` and `scale` have no effect; `center` centers the bounding box of the geometry.
+- **What is drawn.** `rect` (with `rx`/`ry`), `circle`, `ellipse`, `polygon`, closed paths are always filled,
+  even-odd, whatever `fill`, `stroke`, `opacity`, `visibility` or style sheets say. `line`, `polyline` and
+  open paths become the outline of their stroke: `stroke-width` (attribute, then `style`; not
+  inherited; missing, below 0.01 or with a unit → 1), `stroke-linecap`, `stroke-linejoin` (miter limit 2,
+  `bevel` cut like Clipper's square join). `display: none` hides. `text` and images are ignored silently.
+- A subpath is closed by `z` or when its ends are less than 0.1 apart; the last subpath of a path with a
+  `z` anywhere is filled too.
+- `<use>` finds only elements of an earlier `<defs>`. `clipPath`, `mask`, `symbol`, `pattern` contents outside
+  `<defs>` are drawn. Shape sizes written with a unit (`width="5mm"` on a `rect`) count as 0.
+- **Curves.** With the default `$fn`/`$fa`/`$fs`: 40 sides for circles and ellipses, 20 segments per Bézier,
+  `int(sweep * 10 / 180) + 4` per arc. Otherwise the usual fragments of the radius in millimeters;
+  a Bézier counts as an arc turning by the sum of its control polygon's angles, with length
+  (polygon + chord) / 2.
+- **Filters.** `id` selects an element, `layer` an Inkscape layer by its label, both an element inside the
+  layer; a selected element is drawn even if hidden. No match: `WARNING: import() filter id = "x", layer =
+  "y" did not match anything in file f.scad, line n`.
+- Messages: `ERROR: Can't open file '<path>', import() at line N`, `ERROR: Error parsing file '<path>',
+  import() at line N`; the render goes on.
+
+Deliberate differences: compact arc flags (`a5 5 0 0110 0`), arcs with a zero radius or equal ends and
+undeclared namespace prefixes are read as the SVG specification says (OpenSCAD fails or gives
+coordinates like -68719476736).
+
+### 16.6d DXF Import
+
+Observed with OpenSCAD 2026.12.22 on about 170 small files (cases `import_dxf_*`). The result is 2D.
+
+- **Entities read:** `LINE`, `LWPOLYLINE` (**bulges ignored**: arcs become straight; flag 70 bit 1 closes),
+  `CIRCLE`, `ARC` (`ceil(fragments * sweep / 360)` segments), `ELLIPSE` (fragments of the major radius),
+  `INSERT` (base point, scale 41/42, rotation 50; no arrays; a missing block is silent). `DIMENSION` is
+  skipped silently.
+- Entities without a layer (group 8) are read too; the records of `CLASSES`, `TABLES` and `OBJECTS` are
+  skipped silently.
+- Others (`POLYLINE`, `SPLINE`, `TEXT`, `POINT`, `HATCH`…) are counted: `WARNING: Unsupported DXF Entity
+  'POINT' (2) in "<path>".`, or with a `layer` `… (2) in layer 'a' of <path>`. No location is appended.
+  An import repeated with the same arguments warns once.
+- Coordinates are `(p - origin) * scale`; `$INSUNITS` is ignored. Block contents keep their own
+  coordinates and curve subdivision; `origin` and `scale` apply to the outermost `INSERT`.
+- `layer` is exact and case-sensitive, `""` means no filter. Inside a block the `INSERT`'s layer counts.
+- Segment ends are snapped to a grid of 1/1024 (halves away from zero); a point one step or less from
+  an earlier one joins it. Segments are chained into outlines whatever their order and direction;
+  open chains are closed by a straight line; the fill is even-odd. `center` uses the bounding box of
+  every segment, also of those that enclose nothing.
+- Messages: `WARNING: Can't open DXF file '<path>'.`; ``WARNING: Illegal ID 'x' in `<path>'`` stops reading;
+  ``WARNING: Illegal value 'abc'in `<path>'``.
+
+Known difference: where more than two segments meet at a point (a rectangle with a diagonal),
+OpenSCAD's choice of outlines depends on the order of the segments in the file by a rule not found;
+ours sometimes chooses others. Separate outlines, holes and nested shapes are identical. Deliberate:
+an invalid number skips only its entity; a binary DXF gives a warning instead of nothing.
+
+### 16.6e Edge Subdivision in `linear_extrude`
+
+Cases `lex_scale_vector` and `lex_segments`, plus about 540 profiles compared while deriving the rule.
+
+- The profile's edges are divided when the walls are curved (twist, or different X and Y scale), or when
+  `segments` is given, even on straight walls.
+- What counts is the longer of an edge's bottom and top copies.
+- Pieces per contour: `segments`; else `$fn` if set (at least 3); else `ceil(length / $fs)` for each edge, if
+  their sum is at most `ceil(360 / $fa)`, which is otherwise the total.
+- The total is shared by Webster's method: one piece each, then the next goes to the edge with the
+  largest length / (pieces + 1/2). Edges whose value ties within 0.1% take what is left evenly spaced:
+  with `k` pieces for `n` tied edges, number `floor(i * n / k)` for `i` in `0..k`, in contour order.
+- This is what 2026.12.22 does. Three twisted squares recorded with 2026.10.22 (`tw20`, `le_twist_fn`,
+  `le_twist_neg` in `crates/mesher/tests/fixtures/openscad.tsv`) had fewer pieces: that version seems to
+  round each edge's share down and leave the rest out (`$fn = 7` on a square: 4 pieces, now 7). They
+  were recorded again with 2026.12.22.
 
 ### 16.7 Geometry Observations (From the Corpus)
 

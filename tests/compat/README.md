@@ -27,7 +27,7 @@ tests/compat/
                                    (ABSENT if OpenSCAD writes no file, e.g. parse errors)
 ```
 
-Topic prefixes (236 cases):
+Topic prefixes (239 cases):
 
 | Prefix | Cases | Coverage |
 |---|---|---|
@@ -43,7 +43,7 @@ Topic prefixes (236 cases):
 | `func_` / `module_` | 14 / 9 | functions, function literals, arguments, recursion, modules, `children()` |
 | `builtin_` | 18 | built-in functions (`len`, `concat`, `lookup`, `search`, `rands`, `is_*`, objects…) |
 | `err_` / `lex_` | 20 / 5 | `assert`, parse errors, TRACE frames, comments, identifiers, deprecated modules, UTF-8 byte order mark, line breaks in strings |
-| `csg_` | 58 | CSG export of every built-in module, transforms, modifiers, number formatting |
+| `csg_` | 60 | CSG export of every built-in module, transforms, modifiers, number formatting |
 | `model_` | 12 | multi-feature real-world models (parametric box, gear, bracket, vase, `porta_carte`, `separatore`…) |
 
 ### `compat-args` directive

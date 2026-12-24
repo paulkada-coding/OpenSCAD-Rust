@@ -2260,6 +2260,7 @@ dependencies = [
  "geometry",
  "manifold",
  "mesh-io",
+ "roxmltree 0.21.2",
  "scad-eval",
  "scad-font",
  "thiserror 2.0.21",

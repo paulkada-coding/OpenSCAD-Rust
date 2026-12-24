@@ -41,12 +41,12 @@ almost all builtin functions, `echo`/`assert`, `text()` with bundled fonts,
 
 **Geometry.** 2D and 3D primitives tessellated exactly like OpenSCAD, transformations, `union` /
 `difference` / `intersection`, `hull`, `minkowski`, `offset`, `linear_extrude`,
-`rotate_extrude`, `projection`, `text`, `import` of STL/OFF/3MF, `surface` from `.dat` files, the
+`rotate_extrude`, `projection`, `text`, `import` of STL/OFF/3MF and of SVG/DXF drawings, `surface` from `.dat` files, the
 `!`, `#`, `%`, `*` modifiers.
 
 **App.**
 - Opens `.scad`, `.stl` and `.3mf` files from the menu, by drag and drop or from the command line.
-- Reloads automatically when the file or its dependencies change on disk: edit the code in your
+- Reloads automatically when the file, its libraries or the files it imports change on disk: edit the code in your
   favourite editor and see the result right away.
 - **Customizer** ("Parameters" panel): the parameters annotated in the file (`// [min:step:max]`,
   dropdowns, `/* [Group] */` tabs, captions) become sliders, spin boxes, dropdowns, checkboxes,
@@ -191,7 +191,7 @@ Developer documentation:
 2. [x] Complete OpenSCAD language
 3. [x] 3D rendering and STL export
 4. [x] Customizer: parameters from comments, sliders, presets
-5. [ ] SVG/DXF/OBJ import, OBJ export, remaining geometry cases (3MF import and export done)
+5. [ ] OBJ import and export, PNG `surface` (3MF, SVG and DXF done)
 6. [ ] Compatibility with real-world libraries (BOSL2, MCAD)
 7. [ ] Integrated AI assistant (Claude, Gemini)
 8. [ ] Direct modelling

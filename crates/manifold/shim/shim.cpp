@@ -575,9 +575,9 @@ MshimPaths64* mshim_clip_boolean(const int64_t* subj_pts,
   return ok != 0 ? out : nullptr;
 }
 
-// Offsets closed polygons (`join`: Clipper2 JoinType).
+// Offsets paths (`join`: Clipper2 JoinType, `end`: Clipper2 EndType).
 MshimPaths64* mshim_clip_offset(const int64_t* pts, const size_t* lens,
-                                size_t n, double delta, int join,
+                                size_t n, double delta, int join, int end,
                                 double miter_limit,
                                 double arc_tolerance) noexcept {
   MshimPaths64* out = nullptr;
@@ -585,7 +585,7 @@ MshimPaths64* mshim_clip_offset(const int64_t* pts, const size_t* lens,
     Clipper2Lib::ClipperOffset offset(miter_limit, arc_tolerance);
     offset.AddPaths(ToPaths64(pts, lens, n),
                     static_cast<Clipper2Lib::JoinType>(join),
-                    Clipper2Lib::EndType::Polygon);
+                    static_cast<Clipper2Lib::EndType>(end));
     Clipper2Lib::Paths64 result;
     offset.Execute(delta, result);
     out = NewPaths(std::move(result));

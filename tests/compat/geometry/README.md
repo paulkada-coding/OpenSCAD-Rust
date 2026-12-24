@@ -20,7 +20,7 @@ Expected files are checked into the repository: for normal runs **OpenSCAD is no
 ```
 tests/compat/geometry/
   cases/<topic>_<name>.scad       one case per file (only top-level .scad files)
-  cases/data/                     octahedron.stl, openscad_export.3mf, inch_transform.3mf (for import), heights.dat (for surface)
+  cases/data/                     octahedron.stl, openscad_export.3mf, inch_transform.3mf, *.svg, *.dxf (for import), heights.dat (for surface)
   expected/<name>.json            metrics, log, and exit code recorded from OpenSCAD
 ```
 
@@ -132,7 +132,7 @@ different triangulations and collinear vertices across runs (same volume to 1e-1
 pieces are unioned in parallel. `mink_nonconvex` therefore uses a cube as its second operand, which
 is deterministic (15/15 runs).
 
-## Cases (101)
+## Cases (117)
 
 | Prefix | Cases | Coverage |
 |---|---|---|
@@ -141,10 +141,10 @@ is deterministic (15/15 runs).
 | `xf_` | 8 | `translate`/`rotate` on three axes, axis-angle rotation, non-uniform `scale` + `mirror`, negative scale, `multmatrix` (shear, 3×4 matrix), `resize`, `resize` with `auto`, `color` |
 | `bool_` | 11 | union, difference, intersection, coplanar faces (difference and union), edge-touching cubes, three orthogonal holes, empty result, implicit union in `for`, `intersection_for`, nested booleans |
 | `hull_` / `mink_` | 2 / 3 | 3D and 2D `hull`; convex, non-convex, and 2D `minkowski` |
-| `lex_` | 7 | `linear_extrude`: `center`, `twist` + `slices`, negative `twist` with computed slices, vector `scale`, `scale = 0`, combined options, direction `v` |
+| `lex_` | 9 | `linear_extrude`: `center`, `twist` + `slices`, negative `twist` with computed slices, vector `scale`, `scale = 0`, combined options, direction `v`, `segments` |
 | `rex_` | 6 | `rotate_extrude`: torus, default fragments, `angle` 90 and −135, `start`, axis-touching profile |
 | `off_` / `proj_` / `fill_` / `text_` | 4 / 2 / 1 / 2 | positive and negative `offset` `r`, `delta`, `chamfer`; full and `cut` `projection`; `fill`; simple and centered `text` with `$fn` |
-| `import_` / `surface_` | 2 / 2 | ASCII STL `import` (including scaled inside a difference); `.dat` `surface`, including centered |
+| `import_` / `surface_` | 10 / 2 | ASCII STL `import` (including scaled inside a difference); 3MF; SVG shapes, curves, filters, errors; DXF entities, blocks, layers, options; `.dat` `surface`, including centered |
 | `mod_` | 4 | modifiers `#` (included), `%` (excluded), `!` (root subtree only), `*` (disabled) |
 | `cli_` | 5 | empty top level, 2D object exported to STL (no file, exit 1), 2D mixed with 3D (render warnings), evaluation error (partial geometry, exit 0), `$preview` false during render |
 | `model_` | 12 | copies of `examples/porta_carte.scad` (print layout, vertical 2-row box, lid, calibration gauge) and `examples/separatore.scad` (default, wheel window with text, vertical without foot), `-D` variants; copies from the text corpus of `model_bracket`, `model_vase`, `model_gear_polygon`, `model_parametric_box`, `model_spiral_tower` |

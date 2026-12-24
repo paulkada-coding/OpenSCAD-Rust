@@ -745,12 +745,13 @@ pub fn instantiate(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let layer = match p.get("layer") {
+            let text = |name: &str| match p.get(name) {
                 None | Some(Value::Undef) => None,
-                Some(Value::String(s)) if s.is_empty() => None,
                 Some(Value::String(s)) => Some(s.to_string()),
                 Some(other) => Some(other.to_repr()),
             };
+            let id = text("id");
+            let layer = text("layer");
             let origin = p
                 .get("origin")
                 .and_then(Value::as_vec::<2>)
@@ -758,14 +759,27 @@ pub fn instantiate(
             let is_svg = std::path::Path::new(&file)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
-            let dpi = is_svg.then(|| p.number("dpi").unwrap_or(72.0));
-            let scale = p.number("scale").unwrap_or(1.0);
+            let dpi = is_svg.then(|| {
+                let dpi = p.number("dpi").unwrap_or(72.0);
+                if dpi >= 0.001 {
+                    return dpi;
+                }
+                // OpenSCAD's own wording (it prints the file name twice).
+                let file = ev.file_display();
+                ev.warning_unlocated(format!(
+                    "Invalid dpi value giving, using default of undef dpi. Value must be positive and >= 0.001, file {file}, import() at line {file}"
+                ));
+                72.0
+            });
+            // A zero or negative scale is ignored without a warning.
+            let scale = p.number("scale").filter(|s| *s > 0.0).unwrap_or(1.0);
             let center = p.bool("center", false);
             let convexity = p.number("convexity").unwrap_or(1.0);
             let tessellation = tessellation(ev, span);
             let timestamp = file_mtime_secs(ev, &file);
             leaf(NodeKind::Import {
                 file,
+                id,
                 layer,
                 origin,
                 dpi,

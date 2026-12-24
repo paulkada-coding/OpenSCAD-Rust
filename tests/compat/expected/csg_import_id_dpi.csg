@@ -1,0 +1,7 @@
+import(file = "x.svg", id = "a", layer = "b", origin = [0, 0], dpi = 96, scale = 1, center = false, convexity = 1, $fn = 0, $fa = 12, $fs = 2, timestamp = 0);
+import(file = "x.svg", id = "", origin = [0, 0], dpi = 72, scale = 1, center = false, convexity = 1, $fn = 0, $fa = 12, $fs = 2, timestamp = 0);
+import(file = "x.svg", layer = "", origin = [0, 0], dpi = 72, scale = 1, center = false, convexity = 1, $fn = 0, $fa = 12, $fs = 2, timestamp = 0);
+import(file = "x.svg", id = "5", origin = [0, 0], dpi = 72, scale = 1, center = false, convexity = 1, $fn = 0, $fa = 12, $fs = 2, timestamp = 0);
+import(file = "x.dxf", id = "a", origin = [0, 0], scale = 1, center = false, convexity = 1, $fn = 0, $fa = 12, $fs = 2, timestamp = 0);
+import(file = "x.dxf", origin = [0, 0], scale = 1, center = false, convexity = 1, $fn = 0, $fa = 12, $fs = 2, timestamp = 0);
+import(file = "x.svg", origin = [0, 0], dpi = 72, scale = 1, center = false, convexity = 1, $fn = 0, $fa = 12, $fs = 2, timestamp = 0);

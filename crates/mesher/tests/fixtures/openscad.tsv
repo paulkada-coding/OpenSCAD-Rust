@@ -1,6 +1,8 @@
 # Expected geometry recorded from OpenSCAD Nightly 2026.10.22 (--backend=manifold, ASCII STL)
 # by `ORACLE_FIXTURE=1 cargo run -p mesher --example oracle -- cases.txt`.
 # name<TAB>vertices<TAB>vertex hash (FNV-1a of sorted bit-exact coordinates)<TAB>volume<TAB>bbox min<TAB>bbox max<TAB>code
+# tw20, le_twist_fn and le_twist_neg were recorded again with 2026.12.22, which divides
+# the edges of twisted extrusions differently (docs/openscad-behavior.md, 16.6e).
 cube	8	cfcbbeeb66c60085	6.0	0.0,0.0,0.0	1.0,2.0,3.0	cube([1,2,3]);
 cube_c	8	29cfeacfef644c85	9.361000000000002	-0.55,-1.15,-1.85	0.55,1.15,1.85	cube([1.1,2.3,3.7], center=true);
 sphere8	32	ef9a5b11b4cfec35	3.2290456180936107	-0.9238795325112867,-0.9238795325112867,-0.9238795325112867	0.9238795325112867,0.9238795325112867,0.9238795325112867	sphere(r=1,$fn=8);
@@ -35,7 +37,7 @@ le_inter2d	10	19fbef4cf3a55718	2.113135428324504	1.0,1.0,0.0	2.8160001635551453,
 le_rot2d	10	af2f85a528598154	2.876945961792839	-0.9886734509290838,-0.9712423521448196,0.0	1.0832885283134288,1.0892948756157272,1.0	linear_extrude(1) rotate(10) circle(1.1,$fn=5);
 le_scale	8	1d3298bfc56b8125	583.3333333333334	0.0,0.0,0.0	10.0,10.0,10.0	linear_extrude(height=10, scale=2) square(5);
 le_scale0	5	3577e9a12bd33481	83.33333333333333	-2.5,-2.5,0.0	2.5,2.5,10.0	linear_extrude(height=10, scale=0) square(5, center=true);
-le_twist_fn	12	ce9eae2a8379a952	284.5177968644246	0.0,-5.0,0.0	7.0710678118654755,5.0,10.0	linear_extrude(height=10, twist=90, $fn=7) square(5);
+le_twist_fn	21	eaec0f6982da7e8a	262.4207099523451	0.0,-5.0,0.0	7.0710678118654755,5.0,10.0	linear_extrude(height=10, twist=90, $fn=7) square(5);
 le_slices	16	f3e69da90a2e9425	250.0	0.0,0.0,0.0	5.0,5.0,10.0	linear_extrude(height=10, slices=3) square(5);
 le_v	8	f7876ee36ad17405	1.414213562373095	0.0,0.0,0.0	2.414213562373095,1.0,1.414213562373095	linear_extrude(height=2, v=[1,0,1]) square(1);
 le_v2	8	a25167b4d861fee5	2.0	0.0,0.0,0.0	1.0,2.0,2.0	linear_extrude(v=[0,1,2]) square(1);
@@ -67,12 +69,12 @@ hull3	31	cffb9b6a776c8c9e	8.591916740965198	0.0,0.0,0.0	3.923879532511287,2.9238
 tw1	28	09f2e763013b8675	10.749149571305301	0.0,-1.0,0.0	1.4142135623730951,1.0,10.0	linear_extrude(height=10, twist=90) square(1);
 tw3	64	ba4dc97bac7bf512	92.58565137479941	0.0,-3.0,0.0	4.215963852980289,3.0,10.0	linear_extrude(height=10, twist=90) square(3);
 tw5	108	6357d02dc6e50aef	253.8179489784949	0.0,-5.0,0.0	7.0710678118654755,5.0,10.0	linear_extrude(height=10, twist=90) square(5);
-tw20	252	f6174304e074c3c5	4011.540435207378	0.0,-20.000000000000004,0.0	28.284271247461902,20.000000000000004,10.0	linear_extrude(height=10, twist=90) square(20);
+tw20	270	53a6ba4f2427d990	4009.2179313738557	0.0,-20.000000000000004,0.0	28.284271247461902,20.0,10.0	linear_extrude(height=10, twist=90) square(20);
 tw180	168	68235938ecfb4eca	254.2261421268253	-5.0,-7.058167032059481,0.0	7.058167032059481,5.0,10.0	linear_extrude(height=10, twist=180) square(5);
 tw_fa3	3100	6ad51ebad6d171bc	25006.02477503575	0.0,-50.0,0.0	70.71067811865476,50.0,10.0	linear_extrude(height=10, twist=90, $fa=3) square(50);
 tw_fn40	440	a54b341a4a46d21a	25027.764892492996	0.0,-50.0,0.0	70.71067811865476,50.0,10.0	linear_extrude(height=10, twist=90, $fn=40) square(50);
 tw_h1	84	442398a520b6563f	25.43499034436034	0.0,-5.0,0.0	7.0710678118654755,5.0,1.0	linear_extrude(height=1, twist=90) square(5);
-le_twist_neg	12	575c06286dca869a	284.5177968644246	-5.0,0.0,0.0	5.0,7.0710678118654755,10.0	linear_extrude(height=10, twist=-90, $fn=7) square(5);
+le_twist_neg	21	056050563c272922	262.4207099523449	-5.0,0.0,0.0	5.0,7.0710678118654755,10.0	linear_extrude(height=10, twist=-90, $fn=7) square(5);
 le_twist_sl	72	8c59a99281d5d739	253.31943018960126	-3.5355339059327378,-3.5355339059327378,0.0	3.5355339059327378,3.5355339059327378,10.0	linear_extrude(height=10, twist=45, slices=5) square(5, center=true);
 le_tw_default	64	aa08437636572d38	28.197807479671212	-3.0,-1.0,0.0	3.0,2.924783736545471,10.0	linear_extrude(10, twist = -180) translate([2, 0]) circle(1, $fn = 8);
 le_center_sl	16	e85d1f3ba14e4505	7.0	0.0,0.0,-3.5	1.0,1.0,3.5	linear_extrude(height=7, center=true, slices=3) square(1);

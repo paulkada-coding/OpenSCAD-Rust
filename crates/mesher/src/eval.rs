@@ -1,7 +1,8 @@
 //! Walks the CSG tree and combines child geometry like OpenSCAD's
 //! geometry evaluator.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use geometry::csg::{Node, NodeKind, OffsetKind, SourceRef};
@@ -13,7 +14,7 @@ use crate::extrude::{self, LinearParams, RotateParams};
 use crate::fragments::{cos_degrees, fragments};
 use crate::planar::{self, Planar};
 use crate::polyset::PolySet;
-use crate::{Diagnostic, Level, RenderError, RenderOptions, primitives};
+use crate::{Diagnostic, Level, Place, RenderError, RenderOptions, primitives};
 
 /// Geometry of a subtree.
 #[derive(Debug, Clone, Default)]
@@ -68,6 +69,10 @@ pub struct Evaluator<'a> {
     options: &'a RenderOptions,
     files: &'a [std::path::PathBuf],
     pub diagnostics: Vec<Diagnostic>,
+    /// Files named by `import()` and `surface()`.
+    pub imported_files: Vec<PathBuf>,
+    /// Imports already evaluated, to report their problems once.
+    imported: HashSet<String>,
     pub sources: Vec<SourceRef>,
     /// Parallel to `sources`: the chain of nodes that produced each one,
     /// outermost first, ending with the source itself.
@@ -104,6 +109,8 @@ impl<'a> Evaluator<'a> {
             options,
             files,
             diagnostics: Vec::new(),
+            imported_files: Vec::new(),
+            imported: HashSet::new(),
             sources: Vec::new(),
             source_paths: Vec::new(),
             source_colors: Vec::new(),
@@ -135,18 +142,30 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn warn(&mut self, text: impl Into<String>, source: Option<SourceRef>) {
-        self.diagnostics.push(Diagnostic {
-            level: Level::Warning,
-            text: text.into(),
-            source,
-        });
+        self.diagnose(Level::Warning, text, source, Place::File);
     }
 
     pub fn error(&mut self, text: impl Into<String>, source: Option<SourceRef>) {
+        self.diagnose(Level::Error, text, source, Place::File);
+    }
+
+    /// Whether no identical `import()` was evaluated before.
+    pub fn first_import(&mut self, node: &Node) -> bool {
+        self.imported.insert(format!("{:?}", node.kind))
+    }
+
+    pub fn diagnose(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        source: Option<SourceRef>,
+        place: Place,
+    ) {
         self.diagnostics.push(Diagnostic {
-            level: Level::Error,
+            level,
             text: text.into(),
             source,
+            place,
         });
     }
 

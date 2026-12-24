@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "exit_code": 0,
+  "top_level": null,
+  "log": "",
+  "geometry": {
+    "triangles": 180,
+    "vertices": 96,
+    "volume": 1264.253906226694,
+    "area": 1592.2163615389195,
+    "bbox_min": [-10.159999996423721, -7.619999997317791, 0],
+    "bbox_max": [20.320000000298023, 38.100000001490116, 11],
+    "manifold": true,
+    "open_edges": 0,
+    "nonmanifold_edges": 0,
+    "degenerate_triangles": 0,
+    "components": 3,
+    "euler": 6,
+    "genus": -2,
+    "vertex_hash": "fnv1a64:e372e7796a3cfe8d",
+    "triangle_hash": "fnv1a64:96e8802badb4793b"
+  }
+}

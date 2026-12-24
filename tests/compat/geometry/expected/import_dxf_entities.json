@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "exit_code": 0,
+  "top_level": null,
+  "log": "WARNING: Unsupported DXF Entity 'POINT' (2) in layer '0' of data/drawing.dxf\nWARNING: Unsupported DXF Entity 'TEXT' (1) in layer '0' of data/drawing.dxf\n",
+  "geometry": {
+    "triangles": 276,
+    "vertices": 150,
+    "volume": 1307.7837085723877,
+    "area": 2023.279178971568,
+    "bbox_min": [0, 0, 0],
+    "bbox_max": [65, 81.4951171875, 2],
+    "manifold": true,
+    "open_edges": 0,
+    "nonmanifold_edges": 0,
+    "degenerate_triangles": 0,
+    "components": 9,
+    "euler": 12,
+    "genus": -5,
+    "vertex_hash": "fnv1a64:43c3c6fa43e35793",
+    "triangle_hash": "fnv1a64:cd8a41c815e2d985"
+  }
+}

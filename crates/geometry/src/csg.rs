@@ -152,6 +152,8 @@ pub enum NodeKind {
     },
     Import {
         file: String,
+        /// Only the element with this id (SVG).
+        id: Option<String>,
         layer: Option<String>,
         origin: DVec2,
         dpi: Option<f64>,

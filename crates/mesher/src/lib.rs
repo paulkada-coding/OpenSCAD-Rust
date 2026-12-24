@@ -14,6 +14,7 @@
 //! - Mixed 2D/3D children, invalid polyhedra and failed conversions produce
 //!   OpenSCAD's warning texts.
 
+mod dxf;
 mod eval;
 mod extrude;
 mod fragments;
@@ -21,6 +22,7 @@ mod import;
 mod planar;
 mod polyset;
 mod primitives;
+mod svg;
 mod tess;
 mod text;
 
@@ -77,6 +79,31 @@ pub struct Diagnostic {
     pub level: Level,
     pub text: String,
     pub source: Option<SourceRef>,
+    pub place: Place,
+}
+
+/// How a [`Diagnostic`] names its location (OpenSCAD is not uniform).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Place {
+    /// ` in file f.scad, line 3`
+    #[default]
+    File,
+    /// `, import() at line 3`
+    Import,
+    /// Not named.
+    Hidden,
+}
+
+impl Diagnostic {
+    /// Text to append to the message; `in_file` is the usual
+    /// ` in file …, line …` and `line` its line number.
+    pub fn location(&self, in_file: String, line: u32) -> String {
+        match self.place {
+            Place::File => in_file,
+            Place::Import => format!(", import() at line {line}"),
+            Place::Hidden => String::new(),
+        }
+    }
 }
 
 /// Everything produced by rendering a program's top-level nodes.
@@ -112,6 +139,9 @@ pub struct RenderOutput {
     /// All messages (warnings and OpenSCAD `ERROR:`s that do not stop the
     /// render), in order, with their source nodes.
     pub diagnostics: Vec<Diagnostic>,
+    /// Files read (or looked for) by `import()` and `surface()`: the result
+    /// changes when they do. May contain repetitions.
+    pub imported_files: Vec<PathBuf>,
 }
 
 impl RenderOutput {
@@ -225,6 +255,7 @@ fn render_inner(
         .map(|d| (d.text.clone(), d.source))
         .unzip();
     out.diagnostics = std::mem::take(&mut ev.diagnostics);
+    out.imported_files = std::mem::take(&mut ev.imported_files);
     Ok(out)
 }
 
