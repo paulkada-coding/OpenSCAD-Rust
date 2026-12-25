@@ -43,7 +43,7 @@ Then:
 - **The engine does not depend on the UI**, no `unsafe` outside `crates/manifold`, never read OpenSCAD's
   source. `geometry`, `render`, `viewer` and `scad-syntax` must keep building for wasm32
   (`docs/web.md`; the CI command is in `.github/workflows/ci.yml`). `web-viewer` also uses `Viewport::ui`.
-- **The expected files do not change.** For the reviewer: text 239/239, params 17/17, geometry 118 cases with 45 exact, 73
+- **The expected files do not change.** For the reviewer: text 239/239, params 17/17, geometry 121 cases with 45 exact, 76
   equivalent, 0 failed. Meshes and exported files must stay identical: these features only read them.
 - **Code is only written through D3's functions**, never with string manipulation in the UI. A result that
   does not parse is never applied. One user action is one undo step.
