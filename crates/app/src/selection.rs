@@ -73,6 +73,8 @@ impl SourceLocation {
 pub struct Provenance {
     /// Per triangle: index into `chains`, or `u32::MAX` when unknown.
     triangle_sources: Vec<u32>,
+    /// Per triangle: the copy of the object it belongs to.
+    triangle_instances: Vec<u32>,
     /// Chain of sources of each entry, outermost first.
     chains: Vec<Vec<SourceRef>>,
     locations: HashMap<SourceRef, SourceLocation>,
@@ -88,6 +90,7 @@ impl Provenance {
             return None;
         }
         let triangle_sources = std::mem::take(&mut output.triangle_sources);
+        let triangle_instances = std::mem::take(&mut output.triangle_instances);
         let chains = std::mem::take(&mut output.source_paths);
         let mut locations = HashMap::new();
         for &source in chains.iter().flatten() {
@@ -119,15 +122,16 @@ impl Provenance {
         }
         Some(Self {
             triangle_sources,
+            triangle_instances,
             chains,
             locations,
         })
     }
 
-    /// A number per triangle of the model, equal for triangles made by the same
-    /// code.
+    /// A number per triangle of the model, equal for triangles of the same
+    /// object: every iteration of a loop has its own.
     pub fn triangle_labels(&self) -> &[u32] {
-        &self.triangle_sources
+        &self.triangle_instances
     }
 
     /// The selection for a picked triangle, with the primitive selected.

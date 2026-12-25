@@ -654,7 +654,7 @@ mod tests {
         let output: RenderOutput =
             mesher::render(&nodes, &RenderOptions::default()).expect("render");
         match output.shape {
-            mesher::Shape::Solid(mesh) => (mesh, output.triangle_sources),
+            mesher::Shape::Solid(mesh) => (mesh, output.triangle_instances),
             other => panic!("not a solid: {other:?}"),
         }
     }
@@ -758,6 +758,9 @@ mod tests {
         let code = "cube(10);\ntranslate([10, 0, 0]) cube(10);";
         let cubes = shape(code);
         assert_eq!((faces(&cubes), edges(&cubes)), ([10, 0, 0], [20, 0, 0]));
+        // Copies made by the same code too.
+        let copies = shape("for (i = [0 : 1]) translate([10 * i, 0, 0]) cube(10);");
+        assert_eq!((faces(&copies), edges(&copies)), ([10, 0, 0], [20, 0, 0]));
         // Without labels, as in an STL file, they are one bar.
         let (mesh, _) = render(Path::new("model.scad"), code);
         assert_eq!(faces(&Shape::new(mesh, None)), [6, 0, 0]);
@@ -769,11 +772,13 @@ mod tests {
         let code = std::fs::read_to_string(&path).expect("example");
         let (mesh, labels) = render(&path, &code);
         let model = Shape::new(mesh, Some(&labels));
-        // Rounded corners of the box (RC) and of the lid (RC + EST).
+        // Rounded corners of the box (RC) and of the lid (RC + EST). The
+        // latter are rounded twice: the corners of the second polygon are on
+        // a circle slightly smaller than the nominal one.
         for expected in [3.0, 5.25] {
             let found = radii(&model)
                 .iter()
-                .filter(|r| (*r - expected).abs() < 1e-3)
+                .filter(|r| (*r - expected).abs() < 3e-3)
                 .count();
             assert!(found >= 4, "radius {expected}: {found}");
         }

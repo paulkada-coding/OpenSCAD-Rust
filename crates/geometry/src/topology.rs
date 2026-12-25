@@ -53,6 +53,9 @@ const SAME_WIDTH: f64 = 0.05;
 /// are considered only after the clear cases, and only if the surface does
 /// not go on with other sides like them (as an ellipse does).
 const MIN_CYLINDER_SIDES: [usize; 2] = [4, 3];
+/// Fewest sides of a cylinder recognized from two sides of different width. A
+/// rounding rounded again (`offset()` of an `offset()`) alternates two widths.
+const MIN_UNEVEN_SIDES: usize = 6;
 /// Sides are alike when the ratio of their widths is in this range.
 const ALIKE_WIDTHS: std::ops::RangeInclusive<f64> = 0.55..=2.5;
 /// Fewest facets of another curved face.
@@ -654,13 +657,18 @@ impl<'a> Curved<'a> {
         // Facets of slices of larger curved surfaces.
         let mut sliced = vec![false; count];
         let mut cylinders: Vec<Cylinder> = Vec::new();
-        for fewest_sides in MIN_CYLINDER_SIDES {
+        let passes = MIN_CYLINDER_SIDES
+            .map(|fewest_sides| (fewest_sides, false))
+            .into_iter()
+            .chain([(MIN_UNEVEN_SIDES, true)]);
+        for (fewest_sides, uneven) in passes {
             search.used = vec![false; self.links.len()];
             for &seed in &order {
                 if search.used[seed as usize] {
                     continue;
                 }
-                let Some(cylinder) = self.grow(seed, fewest_sides, &owner, &mut search) else {
+                let Some(cylinder) = self.grow(seed, fewest_sides, uneven, &owner, &mut search)
+                else {
                     continue;
                 };
                 if self.is_slice(&cylinder, |f| search.contains(f)) {
@@ -701,17 +709,18 @@ impl<'a> Curved<'a> {
             .collect()
     }
 
-    /// Grows a cylinder from two facets of the same width, over all the
-    /// facets inscribed in the same circle.
+    /// Grows a cylinder from two facets of the same width (or, if `uneven`,
+    /// of different ones), over all the facets inscribed in the same circle.
     fn grow(
         &self,
         seed: u32,
         fewest_sides: usize,
+        uneven: bool,
         owner: &[u32],
         search: &mut Search,
     ) -> Option<Cylinder> {
         search.used[seed as usize] = true;
-        let start = self.start(seed, owner)?;
+        let start = self.start(seed, uneven, owner)?;
         ARC_TOLERANCES
             .iter()
             .enumerate()
@@ -732,7 +741,7 @@ impl<'a> Curved<'a> {
 
     /// The cylinder through the two facets of a link, if they can be two sides
     /// of one.
-    fn start(&self, seed: u32, owner: &[u32]) -> Option<Cylinder> {
+    fn start(&self, seed: u32, uneven: bool, owner: &[u32]) -> Option<Cylinder> {
         let link = &self.links[seed as usize];
         let [a, b] = link.facets;
         if owner[a as usize] != NONE || owner[b as usize] != NONE {
@@ -746,7 +755,8 @@ impl<'a> Curved<'a> {
         let axis = (end - start) / length;
         let widths = [a, b].map(|f| self.width(f, link));
         let widest = widths[0].max(widths[1]);
-        if (widths[0] - widths[1]).abs() > SAME_WIDTH * widest + THIN * self.tolerance {
+        let same = (widths[0] - widths[1]).abs() <= SAME_WIDTH * widest + THIN * self.tolerance;
+        if same == uneven || !ALIKE_WIDTHS.contains(&(widths[0] / widths[1])) {
             return None;
         }
         // Three points of the circle: on the shared line, taken as the
@@ -973,7 +983,7 @@ impl<'a> Curved<'a> {
     /// Number of different directions the facets face, up to what matters (a
     /// side cut in two counts once).
     fn count_sides(&self, cylinder: &Cylinder) -> usize {
-        let mut directions: Vec<DVec3> = Vec::with_capacity(MIN_CYLINDER_SIDES[0]);
+        let mut directions: Vec<DVec3> = Vec::with_capacity(MIN_UNEVEN_SIDES);
         for &f in &cylinder.facets {
             let normal = self.facets.normals[f as usize];
             if directions
@@ -981,7 +991,7 @@ impl<'a> Curved<'a> {
                 .all(|d| d.cross(normal).length() > FLAT_ANGLE || d.dot(normal) < 0.0)
             {
                 directions.push(normal);
-                if directions.len() == MIN_CYLINDER_SIDES[0] {
+                if directions.len() == MIN_UNEVEN_SIDES {
                     break;
                 }
             }

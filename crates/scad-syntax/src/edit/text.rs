@@ -310,14 +310,16 @@ impl<'a> Document<'a> {
         start
     }
 
+    /// Whether a comment begins in `range`. Its end does not count: with CRLF
+    /// line endings a `//` comment also holds the `\r`, which is after the end
+    /// given by [`Self::tail`].
     pub fn has_comment(&self, range: Range<usize>) -> bool {
         self.root
             .descendants_with_tokens()
             .filter_map(SyntaxElement::into_token)
             .any(|t| {
                 matches!(t.kind(), LINE_COMMENT | BLOCK_COMMENT)
-                    && usize::from(t.text_range().start()) < range.end
-                    && usize::from(t.text_range().end()) > range.start
+                    && range.contains(&usize::from(t.text_range().start()))
             })
     }
 

@@ -754,7 +754,7 @@ fn add_to(doc: &Document<'_>, expr: &SyntaxNode, change: f64) -> Result<Vec<Text
         expr.kind(),
         LITERAL | VECTOR_EXPR | RANGE_EXPR | FUNCTION_LIT
     ) {
-        return refused(format!("{} is not a number", doc.source[range]));
+        return refused(format!("{} is not a number", &doc.source[range]));
     }
     if let Some((left, operator, right, old)) = trailing_number(expr) {
         let new = number(old + change)?;
