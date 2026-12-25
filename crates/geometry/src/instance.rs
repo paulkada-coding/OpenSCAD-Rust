@@ -4,6 +4,7 @@
 
 use glam::{DMat4, DVec2, DVec3};
 
+use crate::csg::SourceRef;
 use crate::{cos_degrees, sin_degrees};
 
 /// One evaluated copy of an object. The same code run three times by a `for`
@@ -21,9 +22,24 @@ pub struct Instance {
     /// or a later child of a `difference()`. Being subtracted from something
     /// that is itself subtracted cancels out.
     pub subtracted: bool,
+    /// Its place in the mesher's list of [`Occurrence`]s.
+    pub occurrence: u32,
     /// Whether a `resize()` around it decides its final size: changing the
     /// numbers of the shape then has no (or an unexpected) effect.
     pub resized: bool,
+}
+
+/// One evaluation of a statement: a statement in the body of a loop, or of a
+/// module called several times, has several. Following `parent` gives the
+/// statements around it, up to the top level of the program.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Occurrence {
+    pub source: SourceRef,
+    /// Index of the occurrence this one is under.
+    pub parent: Option<u32>,
+    /// From the coordinates the statement is written in, those of a
+    /// transformation added around it, to the model's.
+    pub placement: DMat4,
 }
 
 /// What an [`Instance`] is, in its own coordinates.
@@ -264,6 +280,7 @@ mod tests {
         Instance {
             source: 0,
             placement,
+            occurrence: 0,
             shape,
             subtracted: false,
             resized: false,

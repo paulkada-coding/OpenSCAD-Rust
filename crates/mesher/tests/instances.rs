@@ -5,7 +5,7 @@ use std::path::Path;
 
 use geometry::Mesh;
 use geometry::glam::{DMat4, DVec3};
-use geometry::instance::{Instance, InstanceShape, Side};
+use geometry::instance::{Instance, InstanceShape, Occurrence, Side};
 use mesher::{RenderOptions, RenderOutput, Shape};
 use scad_eval::{EvalOptions, Evaluator};
 
@@ -321,4 +321,76 @@ fn operations_that_replace_the_shape() {
     for id in used {
         assert_eq!(sides(&out, id as usize).len(), 6);
     }
+}
+
+/// The occurrences of the statement whose code begins with `text`, which must
+/// be written once.
+fn occurrences<'a>(code: &str, out: &'a RenderOutput, text: &str) -> Vec<&'a Occurrence> {
+    let start = code.find(text).expect("statement") as u32;
+    // The shortest statement that begins there is not wanted, the longest is.
+    let found = out.occurrences.iter().filter(|o| o.source.start == start);
+    let end = found.clone().map(|o| o.source.end).max();
+    found.filter(|o| Some(o.source.end) == end).collect()
+}
+
+#[test]
+fn occurrences_tell_where_statements_are_written() {
+    let code = "module leg(x) translate([x, 0, 0]) cube(1);\n\
+                rotate([0, 0, 90]) { leg(3); translate([0, 0, 7]) leg(5); }\n\
+                for (i = [0:2]) translate([0, 0, 10 * i]) sphere(1);";
+    let out = render(code);
+    let placed = |text: &str| -> Vec<DVec3> {
+        occurrences(code, &out, text)
+            .iter()
+            .map(|o| o.placement.transform_point3(DVec3::ZERO))
+            .collect()
+    };
+    let near = |found: Vec<DVec3>, expected: &[DVec3]| {
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (f, e) in found.iter().zip(expected) {
+            assert!(f.abs_diff_eq(*e, 1e-9), "{found:?}");
+        }
+    };
+    // Evaluated once, in the coordinates of the file.
+    near(placed("rotate([0, 0, 90])"), &[DVec3::ZERO]);
+    near(placed("for ("), &[DVec3::ZERO]);
+    // The body of the module: once per call, before its own `translate`.
+    near(placed("translate([x"), &[DVec3::ZERO, DVec3::Z * 7.0]);
+    near(
+        placed("cube(1)"),
+        &[DVec3::Y * 3.0, DVec3::new(0.0, 5.0, 7.0)],
+    );
+    // The body of the loop: once per iteration.
+    near(placed("translate([0, 0, 10"), &[DVec3::ZERO; 3]);
+    near(
+        placed("sphere(1)"),
+        &[DVec3::ZERO, DVec3::Z * 10.0, DVec3::Z * 20.0],
+    );
+    // The statements around each object, outermost first, are its path.
+    for instance in &out.instances {
+        let mut path = Vec::new();
+        let mut at = Some(instance.occurrence);
+        while let Some(i) = at {
+            let occurrence = &out.occurrences[i as usize];
+            path.insert(0, occurrence.source);
+            at = occurrence.parent;
+        }
+        assert_eq!(path, out.source_paths[instance.source as usize]);
+    }
+}
+
+#[test]
+fn occurrences_inside_a_resize_include_its_scaling() {
+    let code = "translate([1, 0, 0]) resize([20, 0, 0]) translate([3, 0, 0]) cube(2);";
+    let out = render(code);
+    let cube = occurrences(code, &out, "cube(2)")[0];
+    // Ten times longer along X.
+    let expected = DVec3::new(31.0, 0.0, 0.0);
+    let origin = cube.placement.transform_point3(DVec3::ZERO);
+    assert!(origin.abs_diff_eq(expected, 1e-9), "{origin}");
+    let outer = occurrences(code, &out, "resize(")[0];
+    assert_eq!(
+        outer.placement,
+        DMat4::from_translation(DVec3::new(1.0, 0.0, 0.0))
+    );
 }

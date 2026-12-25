@@ -13,6 +13,7 @@
 //! [`map_range`].
 
 mod argument;
+mod locate;
 mod statement;
 mod text;
 
@@ -27,6 +28,9 @@ use crate::SyntaxKind::{self, *};
 use crate::{SyntaxElement, SyntaxError, SyntaxNode, parse};
 
 pub use argument::{ArgumentInfo, ArgumentKind, Slot, change_argument, find_argument};
+pub use locate::{
+    NestedCall, last_statement, nested_calls, statement_after, statement_around, text_change,
+};
 pub use statement::{
     Axis, BooleanOp, Pattern, Transform, add_module, combine_statements, duplicate_statement,
     insert_at_end, insert_statement_after, remove_statement, repeat_statement, transform_statement,

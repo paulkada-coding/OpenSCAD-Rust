@@ -1026,3 +1026,91 @@ fn removing_or_copying_statements_leaves_code_that_parses() {
         }
     }
 }
+
+// ------------------------------------------------------------- finding code
+
+#[test]
+fn calls_with_one_object_are_followed_inwards() {
+    let source = "module scale(x) children();\n\
+                  translate([1, 2, 3]) { rotate(5) scale(2) color(\"red\") cube(1); }\n\
+                  rotate(9) { cube(1); cube(2); }\n\
+                  if (true) sphere(1);";
+    let calls = |code: &str| -> Vec<(Option<String>, String)> {
+        nested_calls(source, at(source, code))
+            .expect("a statement")
+            .into_iter()
+            .map(|c| {
+                let text = &source[usize::from(c.range.start())..usize::from(c.range.end())];
+                (c.name, text.to_string())
+            })
+            .collect()
+    };
+    let names = |code: &str| -> Vec<Option<String>> {
+        calls(code).into_iter().map(|(name, _)| name).collect()
+    };
+    let name = |n: &str| Some(n.to_string());
+    // `scale` is a module of the file: nothing is known about it.
+    let first = "translate([1, 2, 3]) { rotate(5) scale(2) color(\"red\") cube(1); }";
+    assert_eq!(
+        names(first),
+        [
+            name("translate"),
+            name("rotate"),
+            None,
+            name("color"),
+            name("cube")
+        ]
+    );
+    assert_eq!(calls(first)[4].1, "cube(1);");
+    assert_eq!(
+        names("rotate(9) { cube(1); cube(2); }"),
+        [name("rotate")],
+        "two objects"
+    );
+    assert_eq!(names("if (true) sphere(1);"), [None, name("sphere")]);
+    assert!(nested_calls(source, at(source, "cube(1)")).is_err());
+}
+
+#[test]
+fn statements_around_and_after() {
+    let source = "difference() {\n  cube(3);\n  x = 1;\n  // hole\n  { sphere(1); }\n  \
+                  cylinder(4);\n}\nif (a) circle(2);\nx = 1;\n";
+    let text = |range: Option<TextRange>| {
+        range.map(|r| &source[usize::from(r.start())..usize::from(r.end())])
+    };
+    let around = |code: &str| text(statement_around(source, at(source, code)));
+    let after = |code: &str| text(statement_after(source, at(source, code)));
+    assert!(around("cube(3);").is_some_and(|t| t.starts_with("difference()")));
+    assert!(around("sphere(1);").is_some_and(|t| t.starts_with("difference()")));
+    assert_eq!(around("circle(2);"), Some("if (a) circle(2);"));
+    assert_eq!(around("if (a) circle(2);"), None);
+    assert_eq!(after("cube(3);"), Some("cylinder(4);"));
+    assert_eq!(after("cylinder(4);"), None);
+    assert_eq!(text(last_statement(source)), Some("if (a) circle(2);"));
+    assert_eq!(last_statement("x = 1;"), None);
+}
+
+#[test]
+fn changes_between_texts_follow_the_code() {
+    let old = "cube(10);\nsphere(5); // è\n";
+    for new in [
+        "cube(10);\nsphere(5); // é\n",
+        "translate([1, 0, 0]) cube(10);\nsphere(5); // è\n",
+        "cube(120);\nsphere(5); // è\n",
+        "sphere(5); // è\n",
+        "",
+        "cube(10);\ncube(10);\nsphere(5); // è\n",
+    ] {
+        for (from, to) in [(old, new), (new, old)] {
+            let edits = text_change(from, to);
+            assert_eq!(edits.len(), 1);
+            assert_eq!(apply_edits(from, &edits).as_deref(), Ok(to));
+        }
+    }
+    assert_eq!(text_change(old, old), []);
+    let new = "translate([1, 0, 0]) cube(10);\nsphere(5); // è\n";
+    let moved = map_range(at(old, "sphere(5);"), &text_change(old, new));
+    assert_eq!(moved, Some(at(new, "sphere(5);")));
+    let moved = map_range(at(old, "cube(10);"), &text_change(old, new));
+    assert_eq!(moved, Some(at(new, "cube(10);")));
+}
