@@ -530,7 +530,12 @@ impl ViewerApp {
             };
             let continuation =
                 |instance: u32| provenance.continuation(older, instance, &doc.path, &edits);
-            self.elements.model_updated(continuation);
+            if followed.as_ref().is_some_and(|f| f.statement.is_none()) {
+                // The faces and edges it was about are gone.
+                self.elements.model_changed();
+            } else {
+                self.elements.model_updated(continuation);
+            }
             if followed.is_none() {
                 doc.selection = old.as_ref().and_then(|s| carry(s, None));
                 doc.second = second.as_ref().and_then(|s| carry(s, None));

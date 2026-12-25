@@ -12,6 +12,7 @@
 mod combine;
 mod delete;
 mod duplicate;
+mod fillet;
 mod gizmo;
 mod insert;
 mod math;
@@ -52,6 +53,7 @@ fn all() -> Vec<Box<dyn Tool>> {
         Box::new(mirror::Mirror::default()),
         Box::new(duplicate::Duplicate::default()),
         Box::new(combine::Combine::default()),
+        Box::new(fillet::Fillet::default()),
         Box::new(delete::Delete),
     ]
 }
@@ -63,8 +65,9 @@ struct Target<'a> {
     /// The object selected with Shift.
     second: &'a Result<Object, String>,
     /// The selected faces or edges, for the tools whose clicks select them.
-    #[allow(dead_code, reason = "for D5 and D7")]
     elements: Option<Picked<'a>>,
+    /// The document; `None` while it is being evaluated.
+    view: Option<&'a View<'a>>,
 }
 
 impl<'a> Target<'a> {
@@ -83,7 +86,6 @@ enum Preview {
     /// The copies of the selected object, moved by these matrices.
     Object(Vec<DMat4>),
     /// Something else, shown in place of the highlight of the selection.
-    #[allow(dead_code, reason = "for D5 and D7")]
     Mesh(Mesh),
 }
 
@@ -237,11 +239,12 @@ struct Cached {
 }
 
 impl Cached {
-    fn target<'a>(&'a self, view: Option<&View<'a>>) -> Target<'a> {
+    fn target<'a>(&'a self, view: Option<&'a View<'a>>) -> Target<'a> {
         Target {
             object: &self.object,
             second: &self.second,
             elements: view.and_then(|v| v.elements),
+            view,
         }
     }
 }

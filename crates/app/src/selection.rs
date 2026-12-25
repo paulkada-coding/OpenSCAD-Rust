@@ -357,6 +357,11 @@ impl Provenance {
         found
     }
 
+    /// Whether a source that made something is in the file at `path`.
+    pub fn is_in(&self, source: SourceRef, path: &Path) -> bool {
+        self.locations.get(&source).is_some_and(|l| l.path == path)
+    }
+
     pub fn instances(&self) -> &[Instance] {
         &self.instances
     }

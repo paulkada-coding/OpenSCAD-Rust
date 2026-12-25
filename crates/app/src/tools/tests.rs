@@ -100,6 +100,7 @@ fn run_on(
         object,
         second,
         elements: None,
+        view: None,
     };
     assert_eq!(tool.availability(&target), Ok(()));
     let change = tool.edit(&target, &before.text).expect("edit");
@@ -219,6 +220,7 @@ fn inside_something_stretched() {
                 object: &object,
                 second: &NOTHING,
                 elements: None,
+                view: None,
             };
             let rotate = Rotate::by(Axes::World, 2, 25.0);
             assert_eq!(rotate.edit(&target, &before), Err(STRETCHED.to_owned()));
@@ -388,6 +390,7 @@ fn combining_keeps_the_order_of_the_selection() {
         object: &sphere,
         second: &NOTHING,
         elements: None,
+        view: None,
     };
     assert!(difference.edit(&target, &before.text).is_err());
 }
@@ -449,6 +452,7 @@ fn dragging_moves_in_steps() {
         object: &object,
         second: &NOTHING,
         elements: None,
+        view: None,
     };
     let drag = |amount: f64, fine: bool, started: bool| Drag {
         started,
