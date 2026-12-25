@@ -18,8 +18,9 @@ use eframe::egui::{
     text_selection::CCursorRange,
 };
 use scad_customizer::write_file_atomic;
-use scad_syntax::{SyntaxKind, lexer::lex};
+use scad_syntax::{SyntaxKind, edit::text_change, lexer::lex};
 
+use crate::history::History;
 use crate::worker::modified_time;
 
 /// How long typing must pause before the buffer is evaluated.
@@ -531,6 +532,9 @@ pub struct Editor {
     marks: Vec<Diagnostic>,
     marks_revision: u64,
     highlighter: Highlighter,
+    history: History,
+    /// The text field, once shown.
+    field: Option<egui::Id>,
 }
 
 impl Editor {
@@ -539,6 +543,8 @@ impl Editor {
         let decoded = decode(std::fs::read(path)?);
         Ok(Self {
             path: path.to_path_buf(),
+            history: History::new(&decoded.text),
+            field: None,
             saved: decoded.text.clone(),
             text: decoded.text,
             format: decoded.format,
@@ -651,13 +657,58 @@ impl Editor {
     }
 
     /// Replaces the text (e.g. parameters applied by the Customizer); the
-    /// change can be undone with Ctrl+Z like typing.
+    /// change is one step for Ctrl+Z.
     pub fn set_text(&mut self, text: String) {
         if text != self.text {
-            self.text = text;
-            self.revision += 1;
-            self.picked = None;
+            self.history.record(&text);
+            self.replace_text(text);
         }
+    }
+
+    fn replace_text(&mut self, text: String) {
+        self.text = text;
+        self.revision += 1;
+        self.picked = None;
+        // The caller evaluates the new text.
+        self.changed_at = None;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.is_editable() && self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.is_editable() && self.history.can_redo()
+    }
+
+    /// Takes back the last change. Returns whether the text changed.
+    pub fn undo(&mut self) -> bool {
+        let previous = self.history.undo().map(str::to_owned);
+        self.travel(previous)
+    }
+
+    /// Repeats the change undone last. Returns whether the text changed.
+    pub fn redo(&mut self) -> bool {
+        let next = self.history.redo().map(str::to_owned);
+        self.travel(next)
+    }
+
+    fn travel(&mut self, text: Option<String>) -> bool {
+        let Some(text) = text else {
+            return false;
+        };
+        // Show what changes, as text fields do.
+        let end = text_change(&self.text, &text)
+            .first()
+            .map(|edit| usize::from(edit.range.start()) + edit.new_text.len());
+        self.replace_text(text);
+        self.reveal = end;
+        true
+    }
+
+    /// Whether this is the text field of the code.
+    pub fn is_field(&self, id: egui::Id) -> bool {
+        self.field == Some(id)
     }
 
     /// Consumes a pending change once typing has paused for `delay`.
@@ -771,6 +822,7 @@ impl Editor {
         let warning = warning_color(ui.visuals().dark_mode);
 
         let id = ui.make_persistent_id("code_editor");
+        self.field = Some(id);
         let editable = self.read_only.is_none();
         let reveal = self.reveal.take();
         egui::ScrollArea::both()
@@ -808,7 +860,9 @@ impl Editor {
                 let cursor = output.cursor_range.map(|r| r.primary.index.0);
                 if output.response.changed() {
                     self.revision += 1;
-                    self.changed_at = Some(Instant::now());
+                    let now = Instant::now();
+                    self.history.record_typing(&self.text, now);
+                    self.changed_at = Some(now);
                     // The picked code's offsets no longer match the text.
                     self.picked = None;
                     event = EditorEvent::Changed;
@@ -1060,6 +1114,29 @@ mod tests {
         };
         editor.set_marks(editor.revision(), &[far]);
         assert!(editor.current_marks().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_are_undone_one_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("scad-editor-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("u.scad");
+        std::fs::write(&path, "cube(1);\r\n").unwrap();
+        let mut editor = Editor::open(&path).unwrap();
+        assert!(!editor.can_undo());
+        editor.set_text("rotate(5) cube(1);\n".into());
+        editor.set_text("rotate(5) cube(1);\nsphere(2);\n".into());
+        let revision = editor.revision();
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "rotate(5) cube(1);\n");
+        assert!(editor.revision() > revision);
+        assert!(editor.undo());
+        assert_eq!(editor.text(), "cube(1);\n");
+        assert!(!editor.is_dirty());
+        assert!(!editor.undo());
+        assert!(editor.can_redo() && editor.redo());
+        assert_eq!(editor.text(), "rotate(5) cube(1);\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

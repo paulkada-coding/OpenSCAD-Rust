@@ -1107,7 +1107,7 @@ fn changes_between_texts_follow_the_code() {
             assert_eq!(apply_edits(from, &edits).as_deref(), Ok(to));
         }
     }
-    assert_eq!(text_change(old, old), []);
+    assert!(text_change(old, old).is_empty());
     let new = "translate([1, 0, 0]) cube(10);\nsphere(5); // è\n";
     let moved = map_range(at(old, "sphere(5);"), &text_change(old, new));
     assert_eq!(moved, Some(at(new, "sphere(5);")));

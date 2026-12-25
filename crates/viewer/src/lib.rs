@@ -92,7 +92,13 @@ impl Viewport {
         Some(self.rect.min + vec2(x, y))
     }
 
-    fn pick_ray(&self, pos: Pos2) -> PickRay {
+    /// Where the viewport was last shown.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// The ray under a point of the screen, as the viewport was last shown.
+    pub fn ray_at(&self, pos: Pos2) -> PickRay {
         let (rect, camera) = (self.rect, &self.camera);
         let (origin, direction) =
             self.scene
@@ -168,11 +174,11 @@ impl Viewport {
                 .clicked_by(PointerButton::Primary)
                 .then(|| response.interact_pointer_pos())
                 .flatten()
-                .map(|pos| self.pick_ray(pos)),
+                .map(|pos| self.ray_at(pos)),
             hover: response
                 .hover_pos()
                 .filter(|_| !response.dragged())
-                .map(|pos| self.pick_ray(pos)),
+                .map(|pos| self.ray_at(pos)),
             shift: ui.input(|i| i.modifiers.shift),
         };
 
