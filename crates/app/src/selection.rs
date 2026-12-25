@@ -13,8 +13,12 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 use geometry::Mesh;
 use geometry::csg::SourceRef;
+use geometry::glam::DMat4;
+use geometry::instance::{Instance, Occurrence};
 use mesher::RenderOutput;
 use scad_eval::Evaluator;
+use scad_syntax::TextRange;
+use scad_syntax::edit::{TextEdit, map_range};
 
 /// Longest code excerpt kept per source, in lines.
 const MAX_SNIPPET_LINES: usize = 12;
@@ -68,6 +72,29 @@ impl SourceLocation {
     }
 }
 
+/// A statement in a file, whatever number the evaluator gave to the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub path: PathBuf,
+    pub range: TextRange,
+}
+
+impl Place {
+    /// Where the statement is after changes to the text of `edited`. `None` when it was replaced or removed.
+    fn after(self, edited: &Path, edits: &[TextEdit]) -> Option<Self> {
+        if self.path != edited {
+            return Some(self);
+        }
+        let range = map_range(self.range, edits)?;
+        Some(Self { range, ..self })
+    }
+}
+
+/// Byte range of a source in its file.
+pub fn text_range(source: SourceRef) -> TextRange {
+    TextRange::new(source.start.into(), source.end.into())
+}
+
 /// Which code produced each triangle of the displayed model.
 #[derive(Debug, Default)]
 pub struct Provenance {
@@ -75,6 +102,8 @@ pub struct Provenance {
     triangle_sources: Vec<u32>,
     /// Per triangle: the copy of the object it belongs to.
     triangle_instances: Vec<u32>,
+    instances: Vec<Instance>,
+    occurrences: Vec<Occurrence>,
     /// Chain of sources of each entry, outermost first.
     chains: Vec<Vec<SourceRef>>,
     locations: HashMap<SourceRef, SourceLocation>,
@@ -91,6 +120,8 @@ impl Provenance {
         }
         let triangle_sources = std::mem::take(&mut output.triangle_sources);
         let triangle_instances = std::mem::take(&mut output.triangle_instances);
+        let instances = std::mem::take(&mut output.instances);
+        let occurrences = std::mem::take(&mut output.occurrences);
         let chains = std::mem::take(&mut output.source_paths);
         let mut locations = HashMap::new();
         for &source in chains.iter().flatten() {
@@ -123,6 +154,8 @@ impl Provenance {
         Some(Self {
             triangle_sources,
             triangle_instances,
+            instances,
+            occurrences,
             chains,
             locations,
         })
@@ -136,9 +169,23 @@ impl Provenance {
 
     /// The selection for a picked triangle, with the primitive selected.
     pub fn select(&self, triangle: usize) -> Option<Selection> {
-        let index = *self.triangle_sources.get(triangle)?;
-        let chain = self.chains.get(index as usize)?;
-        let links: Vec<Link> = chain
+        let instance = *self.triangle_instances.get(triangle)?;
+        let source = self.instances.get(instance as usize)?.source;
+        let links = self.links(source as usize)?;
+        Some(Selection {
+            level: links.len() - 1,
+            links,
+            instance,
+            chosen: false,
+            triangles: 0,
+        })
+    }
+
+    /// The links of a chain, never empty.
+    fn links(&self, chain: usize) -> Option<Vec<Link>> {
+        let links: Vec<Link> = self
+            .chains
+            .get(chain)?
             .iter()
             .filter_map(|s| {
                 Some(Link {
@@ -147,11 +194,7 @@ impl Provenance {
                 })
             })
             .collect();
-        (!links.is_empty()).then(|| Selection {
-            level: links.len() - 1,
-            links,
-            triangles: 0,
-        })
+        (!links.is_empty()).then_some(links)
     }
 
     /// The selection for a position in the code (the editor's cursor): the
@@ -168,56 +211,207 @@ impl Provenance {
         let (chain, depth) = self
             .chains
             .iter()
-            .flat_map(|chain| {
+            .enumerate()
+            .flat_map(|(index, chain)| {
                 chain
                     .iter()
                     .enumerate()
                     .filter(|(_, s)| contains(s))
-                    .map(move |(depth, s)| (chain, depth, s.len()))
+                    .map(move |(depth, s)| (index, depth, s.len()))
             })
             .min_by_key(|&(_, depth, len)| (len, std::cmp::Reverse(depth)))
-            .map(|(chain, depth, _)| (chain, depth))?;
-        let target = chain[depth];
-        let links: Vec<Link> = chain
-            .iter()
-            .filter_map(|s| {
-                Some(Link {
-                    source: *s,
-                    location: self.locations.get(s)?.clone(),
-                })
-            })
-            .collect();
+            .map(|(index, depth, _)| (index, depth))?;
+        let target = self.chains[chain][depth];
+        let links = self.links(chain)?;
         let level = links.iter().position(|l| l.source == target)?;
         Some(Selection {
             links,
             level,
+            instance: self.nth_instance(chain, 0)?,
+            chosen: true,
             triangles: 0,
         })
     }
 
-    /// The same selection in a newer render, when the code it points to is
-    /// unchanged (a new Customizer value, an edit elsewhere in the file
-    /// that did not move it).
-    pub fn carry_over(&self, old: &Selection) -> Option<Selection> {
-        let same = |chain: &Vec<SourceRef>| {
-            chain.len() == old.links.len()
-                && chain.iter().zip(&old.links).all(|(s, link)| {
-                    *s == link.source && self.locations.get(s) == Some(&link.location)
-                })
+    /// A selection of an older render in this one, following its code through
+    /// the changes made to the text of `edited`. With `statement`, that
+    /// statement of `edited` (already in the new text) is selected instead of
+    /// the one that was. `None` when the code is gone or makes nothing.
+    pub fn carry_over(
+        &self,
+        old: &Selection,
+        older: &Self,
+        edited: &Path,
+        edits: &[TextEdit],
+        statement: Option<TextRange>,
+    ) -> Option<Selection> {
+        let wanted: Vec<Option<Place>> = old
+            .links
+            .iter()
+            .map(|link| link.place().after(edited, edits))
+            .collect();
+        let current = match statement {
+            Some(range) => Place {
+                path: edited.to_path_buf(),
+                range,
+            },
+            None => wanted[old.level.min(wanted.len() - 1)].clone()?,
         };
-        self.chains.iter().any(same).then(|| Selection {
-            links: old.links.clone(),
-            level: old.level,
+        let chain = self.best_chain(&wanted, &current)?;
+        let links = self.links(chain)?;
+        let level = links.iter().position(|l| l.place() == current)?;
+        let copy = older.copy_number(old.instance).unwrap_or(0);
+        Some(Selection {
+            links,
+            level,
+            instance: self.nth_instance(chain, copy)?,
+            chosen: old.chosen,
             triangles: 0,
         })
     }
 
-    /// The triangles of `model` produced through `source`.
-    pub fn highlight(&self, model: &Mesh, source: SourceRef) -> Mesh {
+    /// The selection of a statement of `path`: the first object it made.
+    pub fn select_statement(&self, path: &Path, range: TextRange) -> Option<Selection> {
+        let place = Place {
+            path: path.to_path_buf(),
+            range,
+        };
+        let chain = self.best_chain(&[], &place)?;
+        let links = self.links(chain)?;
+        Some(Selection {
+            level: links.iter().position(|l| l.place() == place)?,
+            links,
+            instance: self.nth_instance(chain, 0)?,
+            chosen: true,
+            triangles: 0,
+        })
+    }
+
+    /// The object of this render that continues an object of an older one, and
+    /// how it moved: from the old coordinates to the new ones.
+    pub fn continuation(
+        &self,
+        older: &Self,
+        instance: u32,
+        edited: &Path,
+        edits: &[TextEdit],
+    ) -> Option<(u32, DMat4)> {
+        let old = older.instances.get(instance as usize)?;
+        let wanted: Vec<Option<Place>> = older
+            .links(old.source as usize)?
+            .iter()
+            .map(|link| link.place().after(edited, edits))
+            .collect();
+        let shape = wanted.last()?.clone()?;
+        let chain = self.best_chain(&wanted, &shape)?;
+        let new = self.nth_instance(chain, older.copy_number(instance)?)?;
+        let placement = self.instances[new as usize].placement;
+        let inverse = old.placement.try_inverse()?;
+        Some((new, placement * inverse))
+    }
+
+    /// The chain through `current` with the most statements in common with
+    /// `wanted`; the shortest, then the first, among equals.
+    fn best_chain(&self, wanted: &[Option<Place>], current: &Place) -> Option<usize> {
+        use std::cmp::Reverse;
+        let is_at = |source: &SourceRef, place: &Place| {
+            text_range(*source) == place.range
+                && self
+                    .locations
+                    .get(source)
+                    .is_some_and(|l| l.path == place.path)
+        };
+        self.chains
+            .iter()
+            .enumerate()
+            .filter(|(_, chain)| chain.iter().any(|s| is_at(s, current)))
+            .max_by_key(|(index, chain)| {
+                let common = wanted
+                    .iter()
+                    .flatten()
+                    .filter(|place| chain.iter().any(|s| is_at(s, place)))
+                    .count();
+                (common, Reverse(chain.len()), Reverse(*index))
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// How many objects made by the same chain come before this one.
+    fn copy_number(&self, instance: u32) -> Option<usize> {
+        let source = self.instances.get(instance as usize)?.source;
+        let before = &self.instances[..instance as usize];
+        Some(before.iter().filter(|i| i.source == source).count())
+    }
+
+    /// The copy with this number of the object made by a chain, or the last.
+    fn nth_instance(&self, chain: usize, copy: usize) -> Option<u32> {
+        let mut found = None;
+        let copies = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.source as usize == chain);
+        for (index, _) in copies.take(copy + 1) {
+            found = Some(index as u32);
+        }
+        found
+    }
+
+    pub fn instances(&self) -> &[Instance] {
+        &self.instances
+    }
+
+    pub fn occurrence(&self, index: u32) -> Option<&Occurrence> {
+        self.occurrences.get(index as usize)
+    }
+
+    /// The nearest evaluation of the statement `source` around an occurrence,
+    /// itself included.
+    pub fn occurrence_around(&self, occurrence: u32, source: SourceRef) -> Option<u32> {
+        let mut index = Some(occurrence);
+        while let Some(i) = index {
+            let occurrence = self.occurrences.get(i as usize)?;
+            if occurrence.source == source {
+                return Some(i);
+            }
+            index = occurrence.parent;
+        }
+        None
+    }
+
+    /// Which link a click selects while an object tool is in use: the whole
+    /// object as the file at `path` has it at its top level, or, when that is
+    /// already selected, the next part of it that is not all of it.
+    pub fn object_level(
+        &self,
+        previous: Option<&Selection>,
+        picked: &Selection,
+        path: &Path,
+    ) -> usize {
+        let Some(previous) = previous.filter(|p| {
+            let link = picked.links.get(p.level);
+            link.is_some_and(|l| l.source == p.current().source)
+        }) else {
+            return 0;
+        };
+        let through = |source: SourceRef| -> Vec<bool> {
+            self.chains.iter().map(|c| c.contains(&source)).collect()
+        };
+        let whole = through(previous.current().source);
+        (previous.level + 1..picked.links.len())
+            .find(|&i| {
+                let link = &picked.links[i];
+                link.location.path == path && through(link.source) != whole
+            })
+            .unwrap_or(0)
+    }
+
+    /// The triangles of `model` produced through any of `sources`.
+    pub fn highlight(&self, model: &Mesh, sources: &[SourceRef]) -> Mesh {
         let through: Vec<bool> = self
             .chains
             .iter()
-            .map(|chain| chain.contains(&source))
+            .map(|chain| sources.iter().any(|source| chain.contains(source)))
             .collect();
         let triangles = model
             .triangles
@@ -240,6 +434,15 @@ pub struct Link {
     pub location: SourceLocation,
 }
 
+impl Link {
+    pub fn place(&self) -> Place {
+        Place {
+            path: self.location.path.clone(),
+            range: text_range(self.source),
+        }
+    }
+}
+
 /// The picked code.
 #[derive(Debug, Clone)]
 pub struct Selection {
@@ -247,6 +450,11 @@ pub struct Selection {
     pub links: Vec<Link>,
     /// The selected link; its code is highlighted.
     pub level: usize,
+    /// The copy of the object that was clicked.
+    pub instance: u32,
+    /// The link was chosen by the user (in the panel or with the cursor in
+    /// the code), not by a click on the model.
+    pub chosen: bool,
     /// Number of highlighted triangles, for the panel.
     pub triangles: usize,
 }
@@ -254,6 +462,15 @@ pub struct Selection {
 impl Selection {
     pub fn current(&self) -> &Link {
         &self.links[self.level.min(self.links.len() - 1)]
+    }
+
+    /// The outermost link where two selections part: there each one is an
+    /// object of its own next to the other. `None` when they are the same code.
+    pub fn parting(&self, other: &Self) -> Option<usize> {
+        self.links
+            .iter()
+            .zip(&other.links)
+            .position(|(a, b)| a.source != b.source)
     }
 }
 
@@ -333,8 +550,10 @@ pub fn selection_ui(ui: &mut egui::Ui, selection: Option<&Selection>) -> Selecti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use geometry::glam::DVec3;
     use mesher::{RenderOptions, Shape};
     use scad_eval::EvalOptions;
+    use scad_syntax::edit::text_change;
 
     fn render(code: &str) -> (Mesh, Provenance) {
         let mut evaluator = Evaluator::new(EvalOptions::default());
@@ -399,7 +618,7 @@ mod tests {
         let selection = provenance.select(second_leg(&mesh)).expect("selection");
         let count = |level: usize| {
             provenance
-                .highlight(&mesh, selection.links[level].source)
+                .highlight(&mesh, &[selection.links[level].source])
                 .triangle_count()
         };
         // `cube(1)` and the `translate` in `leg`: both legs.
@@ -422,7 +641,7 @@ mod tests {
                 let link = s.current();
                 (
                     link.location.summary(),
-                    provenance.highlight(&mesh, link.source).triangle_count(),
+                    provenance.highlight(&mesh, &[link.source]).triangle_count(),
                 )
             })
         };
@@ -447,14 +666,126 @@ mod tests {
     }
 
     #[test]
-    fn selection_survives_a_new_render_of_the_same_code() {
+    fn selection_follows_its_code() {
+        let file = Path::new("model.scad");
         let (mesh, provenance) = render(TABLE);
-        let selection = provenance.select(second_leg(&mesh)).expect("selection");
+        let mut selection = provenance.select(second_leg(&mesh)).expect("selection");
         let (_, again) = render(TABLE);
-        let kept = again.carry_over(&selection).expect("kept");
-        assert_eq!(kept.level, selection.level);
-        // Once the code moves, the old selection is meaningless.
-        let (_, moved) = render(&format!("// a new first line\n{TABLE}"));
-        assert!(moved.carry_over(&selection).is_none());
+        let kept = again
+            .carry_over(&selection, &provenance, file, &[], None)
+            .expect("kept");
+        assert_eq!(
+            (kept.level, kept.instance),
+            (selection.level, selection.instance)
+        );
+        // Code moved down, a part of the chain changed, or put in a call.
+        for new in [
+            format!("// a new first line\n{TABLE}"),
+            TABLE.replace("leg(3);", "leg(30);"),
+            TABLE.replace("  leg(3);", "  rotate(5) leg(3);"),
+        ] {
+            let (_, moved) = render(&new);
+            let edits = text_change(TABLE, &new);
+            for level in 0..selection.links.len() {
+                selection.level = level;
+                let old = selection.current().location.summary();
+                let kept = moved
+                    .carry_over(&selection, &provenance, file, &edits, None)
+                    .unwrap_or_else(|| panic!("lost {old} in {new}"));
+                let expected = if new.contains("leg(30)") {
+                    old.replace("leg(3)", "leg(30)")
+                } else {
+                    old
+                };
+                assert_eq!(kept.current().location.summary(), expected, "{new}");
+                // Still the second leg, not the first.
+                assert!(kept.links.iter().any(|l| {
+                    let code = l.location.summary();
+                    code == "leg(3);" || code == "leg(30);"
+                }));
+            }
+        }
+        // Removed.
+        let new = TABLE.replace("  leg(3);\n", "");
+        let (_, without) = render(&new);
+        selection.level = 1;
+        let edits = text_change(TABLE, &new);
+        assert!(
+            without
+                .carry_over(&selection, &provenance, file, &edits, None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn objects_continue_in_the_same_copy() {
+        let file = Path::new("model.scad");
+        let old = "for (i = [0:2]) translate([10 * i, 0, 0]) cube(1);";
+        let new = "sphere(1, $fn = 8);\nfor (i = [0:2]) translate([20 * i, 0, 0]) cube(1);";
+        let ((_, older), (_, newer)) = (render(old), render(new));
+        // The text changed in two places, one of them inside the loop.
+        let edits = text_change(old, new);
+        for copy in 0..3 {
+            let found = newer.continuation(&older, copy, file, &edits);
+            // The common beginning of the texts is empty, the common end is
+            // `0 * i, 0, 0]) cube(1);`: the cube is followed.
+            let (instance, motion) = found.expect("continued");
+            assert_eq!(instance, copy + 1);
+            let expected = DVec3::X * 10.0 * f64::from(copy);
+            assert!(
+                motion
+                    .transform_vector3(DVec3::ONE)
+                    .abs_diff_eq(DVec3::ONE, 1e-9)
+            );
+            let moved = motion.transform_point3(DVec3::ZERO);
+            assert!(moved.abs_diff_eq(expected, 1e-9), "{moved}");
+        }
+    }
+
+    #[test]
+    fn clicking_again_goes_one_step_inside() {
+        let file = Path::new("model.scad");
+        let code = "translate([1, 0, 0]) difference() {\n  cube(10);\n  \
+                    translate([5, 5, -1]) cylinder(h = 20, r = 2, $fn = 8);\n}";
+        let (mesh, provenance) = render(code);
+        let wall = (0..mesh.triangle_count())
+            .find(|&i| {
+                let inside = |p: &DVec3| (p.x - 6.0).hypot(p.y - 5.0) < 2.1;
+                mesh.triangle(i).iter().all(inside)
+            })
+            .expect("a triangle of the hole");
+        let mut selection = provenance.select(wall).expect("selection");
+        selection.level = provenance.object_level(None, &selection, file);
+        assert_eq!(selection.level, 0);
+        let mut next = || {
+            let level = provenance.object_level(Some(&selection), &selection, file);
+            selection.level = level;
+            selection.current().location.summary()
+        };
+        // `difference()` alone is all of the object: it is skipped.
+        assert_eq!(
+            next(),
+            "translate([5, 5, -1]) cylinder(h = 20, r = 2, $fn = 8);"
+        );
+        assert!(next().starts_with("translate([1, 0, 0])"));
+    }
+
+    #[test]
+    fn two_selections_part_where_their_code_does() {
+        let (mesh, provenance) = render(TABLE);
+        let leg = |far: bool| {
+            let triangle = (0..mesh.triangle_count())
+                .find(|&i| {
+                    let mut corners = mesh.triangle(i).into_iter();
+                    corners.all(|p| p.y < 2.0 && (p.x >= 3.0) == far)
+                })
+                .expect("a leg");
+            provenance.select(triangle).expect("selection")
+        };
+        let (first, second) = (leg(false), leg(true));
+        assert_eq!(first.parting(&second), Some(1));
+        assert_eq!(first.links[1].location.summary(), "leg(0);");
+        assert_eq!(second.links[1].location.summary(), "leg(3);");
+        assert_eq!(first.parting(&first), None);
     }
 }
