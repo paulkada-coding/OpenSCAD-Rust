@@ -1,7 +1,7 @@
 # D4 — Object tools: review report
 
-Branch `claude/gracious-swanson-2dac0b`, from `main` after D1-D3. **Nothing was compiled or run**: only
-`cargo fmt --all`. The commits are divided by topic; only the last one is meant to compile.
+Branch `claude/gracious-swanson-2dac0b`, from `main` after D1-D3. **Nothing was compiled or run** in
+this session: only `cargo fmt --all`. The commits are divided by topic; only the last one is meant to compile.
 
 ## What was done
 
@@ -51,7 +51,13 @@ What D5 and D7 will need to extend, left out because nothing uses it yet:
 
 Both milestones touch these few lines of `mod.rs`: the second one to be merged will have small conflicts there.
 
-## Not verified, most likely to fail first
+## Checked in the review
+
+It compiled as delivered, and every test passed. Added in the review: `a_handle_takes_the_mouse_from_the_camera`, which drives the
+viewport and the handles with a simulated mouse on the GPU (point 2 below). Undo with the focus in the code (point 3) and the
+rest of the window have not been tried by hand yet.
+
+## Not verified in the milestone session
 
 1. **It may not compile at once**: over 4,000 new lines, tests included. Suspects: borrows in `ViewerApp::apply_result` and in the closures
    of `ViewerApp::ui`, lifetimes of `DragValue` in `axis_fields`, unused items (the crate is a binary).

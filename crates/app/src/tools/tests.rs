@@ -492,3 +492,194 @@ fn code_of_other_files_is_not_changed() {
     let object = Object::new(other, &rendered.text, model, provenance, &selection);
     assert!(object.is_err_and(|reason| reason.contains("model.scad")));
 }
+
+/// The viewport and the handles over it, driven by a simulated mouse on a
+/// real (or software) GPU.
+struct Desk {
+    ctx: egui::Context,
+    gpu: eframe::egui_wgpu::RenderState,
+    viewport: Viewport,
+    tools: Tools,
+    rendered: Rendered,
+    selection: Selection,
+}
+
+impl Desk {
+    /// `None` without a usable GPU. The Move tool is in use on the first
+    /// object of the code.
+    fn new(code: &str) -> Option<Self> {
+        use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions};
+        let gpu = pollster::block_on(async {
+            let instance =
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = instance.request_adapter(&Default::default()).await.ok()?;
+            let (device, queue) = adapter.request_device(&Default::default()).await.ok()?;
+            let target_format = wgpu::TextureFormat::Bgra8Unorm;
+            let renderer = Renderer::new(&device, target_format, RendererOptions::default());
+            Some(RenderState {
+                adapter,
+                available_adapters: Vec::new(),
+                instance,
+                device,
+                queue,
+                target_format,
+                renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)),
+            })
+        });
+        let Some(gpu) = gpu else {
+            eprintln!("skipped: no GPU adapter");
+            return None;
+        };
+        let rendered = render(code);
+        let range = last_statement(code).expect("statement");
+        let provenance = rendered.provenance.as_ref().expect("provenance");
+        let selection = provenance
+            .select_statement(Path::new(FILE), range)
+            .expect("selection");
+        let mut viewport = Viewport::new(&gpu.device);
+        let model = rendered.model.as_ref().expect("model");
+        let layer = render::LayerMesh {
+            kind: render::LayerKind::Model,
+            mesh: model,
+            colors: None,
+        };
+        viewport.set_layers(&gpu.device, &[layer], true);
+        let mut desk = Self {
+            ctx: egui::Context::default(),
+            gpu,
+            viewport,
+            tools: Tools::default(),
+            rendered,
+            selection,
+        };
+        let index = desk.tools.tools.iter().position(|t| t.label() == "Move");
+        let view = Ok(view(&desk.rendered, &desk.selection));
+        desk.tools.update(&view);
+        assert_eq!(
+            desk.tools.choose(index.expect("tool"), &view),
+            ToolEvent::None
+        );
+        // The first frames give the widgets their places.
+        desk.frame(Vec::new());
+        desk.frame(Vec::new());
+        Some(desk)
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> ToolEvent {
+        let size = egui::vec2(800.0, 600.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let mut result = ToolEvent::None;
+        let view = Ok(view(&self.rendered, &self.selection));
+        let (viewport, tools, gpu) = (&mut self.viewport, &mut self.tools, &self.gpu);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    viewport.ui(ui, gpu);
+                    let event = tools.handles_ui(ui, viewport, &view);
+                    if event != ToolEvent::None {
+                        result = event;
+                    }
+                });
+        });
+        output.textures_delta.clear();
+        tools.show_preview(viewport, &gpu.device, &view, &self.ctx);
+        result
+    }
+
+    /// Presses at the first point and moves to the last, a frame per point.
+    fn press_and_move(&mut self, path: &[egui::Pos2]) {
+        self.frame(vec![egui::Event::PointerMoved(path[0])]);
+        self.frame(vec![button(path[0], true)]);
+        for point in &path[1..] {
+            let event = self.frame(vec![egui::Event::PointerMoved(*point)]);
+            assert_eq!(event, ToolEvent::None);
+        }
+    }
+
+    fn release(&mut self, pos: egui::Pos2) -> ToolEvent {
+        self.frame(vec![button(pos, false)])
+    }
+
+    fn screen(&self, point: DVec3) -> egui::Pos2 {
+        self.viewport.project(point).expect("in front of the eye")
+    }
+}
+
+fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn view<'a>(rendered: &'a Rendered, selection: &'a Selection) -> View<'a> {
+    View {
+        path: Path::new(FILE),
+        text: &rendered.text,
+        revision: 1,
+        generation: 1,
+        model: rendered.model.as_ref(),
+        provenance: rendered.provenance.as_ref(),
+        selection: Some(selection),
+        second: None,
+    }
+}
+
+#[test]
+fn a_handle_takes_the_mouse_from_the_camera() {
+    let Some(mut desk) = Desk::new("cube(10);") else {
+        return;
+    };
+    let center = DVec3::splat(5.0);
+    let (origin, along) = (desk.screen(center), desk.screen(center + DVec3::X * 10.0));
+    // On the arrow of X, away from the center where the three arrows meet.
+    let grip = origin + (along - origin).normalized() * 50.0;
+    // The perspective makes the movement of the pointer not proportional to
+    // that of the object: the arrow is followed point by point.
+    let from = (0..4000)
+        .map(|i| f64::from(i) * 0.01)
+        .find(|x| (desk.screen(center + DVec3::X * *x) - origin).length() >= 50.0)
+        .expect("a point on the arrow");
+    let path: Vec<_> = [0.0, 2.0, 5.0, 7.0]
+        .iter()
+        .map(|x| desk.screen(center + DVec3::X * (from + x)))
+        .collect();
+    assert!(path[0].distance(grip) < 2.0);
+
+    desk.press_and_move(&path);
+    assert!(desk.tools.can_cancel(), "the handle was not grabbed");
+    assert_eq!(desk.screen(center), origin, "the camera has moved");
+    let ToolEvent::Apply { change, .. } = desk.release(path[3]) else {
+        panic!("nothing was done");
+    };
+    assert_eq!(
+        apply_edits(&desk.rendered.text, &change.edits).expect("apply"),
+        "translate([7, 0, 0]) cube(10);"
+    );
+    desk.tools.cancel();
+
+    // A cancelled drag changes nothing, and does not go on with the camera.
+    desk.frame(Vec::new());
+    desk.press_and_move(&path[..3]);
+    assert!(desk.tools.can_cancel());
+    desk.tools.cancel();
+    desk.frame(vec![egui::Event::PointerMoved(path[3])]);
+    assert_eq!(desk.release(path[3]), ToolEvent::None);
+    assert_eq!(desk.screen(center), origin, "the camera has moved");
+
+    // Beside the handles the mouse still turns the view.
+    let edge = DVec3::new(10.0, 0.0, 0.0);
+    let before = desk.screen(edge);
+    let corner = egui::pos2(40.0, 40.0);
+    let end = corner + egui::vec2(90.0, 0.0);
+    desk.press_and_move(&[corner, corner + egui::vec2(30.0, 0.0), end]);
+    assert_eq!(desk.release(end), ToolEvent::None);
+    assert!(desk.screen(edge).distance(before) > 10.0);
+}

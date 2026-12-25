@@ -106,7 +106,7 @@ Principles:
 5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
-8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits)
+8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools)
 
 ## Status
 
@@ -356,6 +356,12 @@ Principles:
   - Verified: tests of the changed crates, clippy (also wasm32), text 239/239, params 17/17, geometry 45 exact, 73 equivalent, 0 failed.
     On 500,000 triangles: 0.01 ms per mouse move, 8 s for the first analysis (in a background thread). **Not yet
     tried with the mouse in the window** (checklist in `docs/dm-1-review.md`).
+- 2026-12-25: **direct modelling D4 (object tools)**, written by a session that never compiled, reviewed and tested here:
+  insert, move, rotate, scale, mirror, duplicate, combine, delete (`crates/app/src/tools/`), with handles, preview, a question when
+  several copies change, one undo history (`history.rs`), selection kept after changes, File → New. It compiled and passed as
+  delivered; the review added a test that drives the handles with a simulated mouse on the GPU (dev-dependency `pollster`).
+  Verified: 357 tests, clippy (also wasm32), web build, text 239/239, params 17/17, geometry 45 exact, 73 equivalent, 0 failed.
+  Not yet tried by hand (checklist in `docs/dm-4-review.md`).
 
 ## Notes for the next milestones
 
