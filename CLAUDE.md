@@ -106,7 +106,7 @@ Principles:
 5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
-8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools)
+8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools), D5 (push/pull)
 
 ## Status
 
@@ -362,6 +362,9 @@ Principles:
   delivered; the review added a test that drives the handles with a simulated mouse on the GPU (dev-dependency `pollster`).
   Verified: 357 tests, clippy (also wasm32), web build, text 239/239, params 17/17, geometry 45 exact, 73 equivalent, 0 failed.
   Not yet tried by hand (checklist in `docs/dm-4-review.md`).
+- 2026-12-25: **direct modelling D5 (push/pull a face)**, same method: `tools/push_pull.rs` changes the size that decides where the face is
+  (at its variable, moving the object when the opposite side must stay), or adds/cuts a `linear_extrude` of the outline
+  (`tools/outline.rs`, reusable by D6). It compiled as delivered; only two tests needed a fix. Not yet tried by hand (`docs/dm-5-review.md`).
 
 ## Notes for the next milestones
 

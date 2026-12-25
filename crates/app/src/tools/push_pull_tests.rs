@@ -183,7 +183,11 @@ fn sides(shape: &InstanceShape) -> Vec<(DVec3, DVec3)> {
                 .into_iter()
                 .flat_map(|axis| {
                     let to_side = axis * size / 2.0;
-                    [(middle - to_side, -axis), (middle + to_side, axis)]
+                    // Away from the diagonals: a ray along the line between two
+                    // triangles can miss both.
+                    let across = (DVec3::ONE - axis) * DVec3::new(0.7, 1.1, 0.4);
+                    let at = middle + across;
+                    [(at - to_side, -axis), (at + to_side, axis)]
                 })
                 .collect()
         }

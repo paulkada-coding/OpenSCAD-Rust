@@ -1,7 +1,13 @@
 # D5 — Push/pull a face: review report
 
 Branch `claude/strange-sutherland-4f24f4`, from `main` after D4. Brief: `docs/direct-modeling.md`, D5.
-**Nothing was compiled or run** (user's rule): only `cargo fmt --all`. The tests have never been executed.
+Written without compiling (user's rule), then reviewed, compiled and tested by the main session.
+
+## Checked in the review
+
+It compiled as delivered. Two tests failed for a fault of the tests: their ray went exactly along the line between two triangles and
+missed both. With the point moved, every side of the 14 shapes in 9 parents, and of the same shapes as holes, ends exactly where it was
+dragged. The arrow, the panel and the preview have not been tried by hand in the window yet.
 
 ## What was done
 
