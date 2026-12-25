@@ -129,7 +129,11 @@ impl Provenance {
         let flat = matches!(output.shape, Shape::Planar { .. });
         let chains = std::mem::take(&mut output.source_paths);
         let mut locations = HashMap::new();
-        for &source in chains.iter().flatten() {
+        // The code of the 2D shapes inside extrusions is in no chain.
+        let drawn = drawings
+            .iter()
+            .filter_map(|d| Some(occurrences.get(d.occurrence as usize)?.source));
+        for source in chains.iter().flatten().copied().chain(drawn) {
             if locations.contains_key(&source) {
                 continue;
             }
@@ -396,6 +400,24 @@ impl Provenance {
             found = Some(index as u32);
         }
         found
+    }
+
+    /// Whether an evaluation of a statement is under another, or is that one.
+    pub fn is_under(&self, occurrence: u32, other: u32) -> bool {
+        let mut index = Some(occurrence);
+        while let Some(i) = index {
+            // A statement is evaluated after those around it.
+            if i <= other {
+                return i == other;
+            }
+            index = self.occurrences.get(i as usize).and_then(|o| o.parent);
+        }
+        false
+    }
+
+    /// The code of something that was evaluated.
+    pub fn location(&self, source: SourceRef) -> Option<&SourceLocation> {
+        self.locations.get(&source)
     }
 
     /// Whether a source that made something is in the file at `path`.

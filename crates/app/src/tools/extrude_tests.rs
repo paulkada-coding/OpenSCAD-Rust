@@ -12,7 +12,7 @@ use super::sketch::Sketch;
 use super::tests::{Rendered, assert_same, range_of, render};
 use super::{Change, Code, FLAT, Object, Preview, Target, Tool};
 
-fn with_target<T>(
+pub(super) fn with_target<T>(
     drawing: &Rendered,
     selected: Option<&str>,
     run: impl FnOnce(&Target<'_>) -> T,

@@ -151,7 +151,8 @@ fn drawings_inside_extrusions() {
             },
             DrawingShape::Circle { r: 3.0 },
             DrawingShape::Polygon {
-                points: vec![DVec2::ZERO, DVec2::new(3.0, 0.0), DVec2::new(0.0, 3.0)]
+                points: vec![DVec2::ZERO, DVec2::new(3.0, 0.0), DVec2::new(0.0, 3.0)],
+                paths: None,
             },
         ]
     );

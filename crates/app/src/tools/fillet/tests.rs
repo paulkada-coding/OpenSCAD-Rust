@@ -425,6 +425,7 @@ fn dragging_and_cancelling() {
             started,
             amount,
             grip: 1.0,
+            moved: DVec3::ZERO,
             fine,
         };
         let arrow = tool.handles(target)[0];

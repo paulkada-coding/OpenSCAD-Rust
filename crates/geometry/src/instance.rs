@@ -111,6 +111,9 @@ pub enum DrawingShape {
     },
     Polygon {
         points: Vec<DVec2>,
+        /// The outlines, as indices into `points`; without them, one goes
+        /// through all the points.
+        paths: Option<Vec<Vec<usize>>>,
     },
 }
 

@@ -613,6 +613,7 @@ impl<'a> Evaluator<'a> {
                 let g = planar_geom(primitives::polygon(points, paths.as_deref()));
                 let shape = DrawingShape::Polygon {
                     points: points.clone(),
+                    paths: paths.clone(),
                 };
                 self.drawing(g, src, shape)
             }

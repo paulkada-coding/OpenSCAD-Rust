@@ -641,6 +641,7 @@ fn dragging_goes_by_steps() {
             started,
             amount,
             grip: 10.0,
+            moved: DVec3::ZERO,
             fine,
         };
         let mut tool = PushPull::default();

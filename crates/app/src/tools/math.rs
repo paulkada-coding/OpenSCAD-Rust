@@ -1,7 +1,7 @@
 //! Conversions between the model's axes and the coordinates a transformation
 //! is written in, those of the statements around it.
 
-use geometry::glam::{DMat3, DMat4, DVec3};
+use geometry::glam::{DMat3, DMat4, DVec3, DVec4};
 use geometry::{cos_degrees, sin_degrees};
 use scad_syntax::edit::Transform;
 
@@ -18,6 +18,20 @@ fn linear(placement: &DMat4) -> Option<DMat3> {
     let m = DMat3::from_mat4(*placement);
     let size = m.x_axis.length() * m.y_axis.length() * m.z_axis.length();
     (m.is_finite() && m.determinant().abs() > 1e-12 * size && size > 0.0).then_some(m)
+}
+
+/// Where `rotate_extrude()` puts its drawing at an angle: X goes away from the
+/// axis, Y goes up.
+pub fn upright(degrees: f64) -> DMat4 {
+    let out = DVec3::new(cos_degrees(degrees), sin_degrees(degrees), 0.0);
+    // Its own Z only gives it a thickness, which it does not have.
+    let across = out.cross(DVec3::Z);
+    DMat4::from_cols(
+        out.extend(0.0),
+        DVec3::Z.extend(0.0),
+        across.extend(0.0),
+        DVec4::W,
+    )
 }
 
 /// Whether a placement can be undone, so that a change of the model can be

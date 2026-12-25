@@ -490,6 +490,7 @@ fn dragging_moves_in_steps() {
         started,
         amount,
         grip: 10.0,
+        moved: DVec3::ZERO,
         fine,
     };
     let mut tool = Move::default();

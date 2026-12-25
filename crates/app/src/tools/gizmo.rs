@@ -32,6 +32,8 @@ pub enum HandleKind {
     Box,
     /// Turns around its axis.
     Ring,
+    /// Moves freely across its axis.
+    Point,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,6 +56,8 @@ pub struct Drag {
     /// Where on the axis the handle was grabbed, in millimeters from its
     /// origin.
     pub grip: f64,
+    /// How far a [`HandleKind::Point`] has gone.
+    pub moved: DVec3,
     /// Ctrl is held down: smaller steps.
     pub fine: bool,
 }
@@ -97,6 +101,9 @@ struct Grabbed {
     last: f64,
     /// Sum of the turns, which can pass 180 degrees.
     turned: f64,
+    /// Where a point was grabbed, and how far it is from there.
+    start: DVec3,
+    moved: DVec3,
 }
 
 #[derive(Default)]
@@ -184,10 +191,11 @@ impl Gizmo {
             else {
                 return GizmoEvent::None;
             };
-            let from = ui
+            let ray = ui
                 .input(|i| i.pointer.press_origin())
-                .and_then(|pos| position_on(&handle, &viewport.ray_at(pos)));
-            let Some(from) = from else {
+                .map(|pos| viewport.ray_at(pos));
+            let from = ray.as_ref().and_then(|ray| position_on(&handle, ray));
+            let (Some(ray), Some(from)) = (ray, from) else {
                 return GizmoEvent::None;
             };
             self.grabbed = Some(Grabbed {
@@ -196,11 +204,14 @@ impl Gizmo {
                 from,
                 last: from,
                 turned: 0.0,
+                start: plane_point(&handle, &ray).unwrap_or(handle.origin),
+                moved: DVec3::ZERO,
             });
             let drag = Drag {
                 started: true,
                 amount: 0.0,
                 grip: from,
+                moved: DVec3::ZERO,
                 fine,
             };
             return GizmoEvent::Dragged(index, drag);
@@ -213,15 +224,22 @@ impl Gizmo {
             };
         }
         if let Some(grabbed) = &mut self.grabbed {
-            let position = response
+            let ray = response
                 .interact_pointer_pos()
-                .and_then(|pos| position_on(&grabbed.handle, &viewport.ray_at(pos)));
+                .map(|pos| viewport.ray_at(pos));
+            let position = ray
+                .as_ref()
+                .and_then(|ray| position_on(&grabbed.handle, ray));
+            if let Some(at) = ray.and_then(|ray| plane_point(&grabbed.handle, &ray)) {
+                grabbed.moved = at - grabbed.start;
+            }
             // Where the pointer means nothing, the last position stays.
             let amount = grabbed.advance(position.unwrap_or(grabbed.last));
             let drag = Drag {
                 started: false,
                 amount,
                 grip: grabbed.from,
+                moved: grabbed.moved,
                 fine,
             };
             return GizmoEvent::Dragged(grabbed.index, drag);
@@ -247,13 +265,22 @@ impl Grabbed {
         self.last = position;
         match self.handle.kind {
             HandleKind::Ring => self.turned,
-            HandleKind::Arrow | HandleKind::Box => position - self.from,
+            HandleKind::Arrow | HandleKind::Box | HandleKind::Point => position - self.from,
         }
     }
 }
 
+/// Where a ray meets the plane across the axis of a handle. `None` when the
+/// plane is seen from its side.
+fn plane_point(handle: &Handle, ray: &PickRay) -> Option<DVec3> {
+    let cosine = handle.axis.dot(ray.direction);
+    let along = handle.axis.dot(handle.origin - ray.origin) / cosine;
+    (cosine.abs() >= EDGE_ON).then(|| ray.origin + ray.direction * along)
+}
+
 /// Where a ray meets a handle: millimeters along its axis, or degrees around
-/// it. `None` when it is seen from a direction that makes no sense.
+/// it, or millimeters from a point. `None` when it is seen from a direction that
+/// makes no sense.
 fn position_on(handle: &Handle, ray: &PickRay) -> Option<f64> {
     let (axis, direction) = (handle.axis, ray.direction);
     let offset = handle.origin - ray.origin;
@@ -265,12 +292,9 @@ fn position_on(handle: &Handle, ray: &PickRay) -> Option<f64> {
             (sine_squared > 1e-4)
                 .then(|| (cosine * direction.dot(offset) - axis.dot(offset)) / sine_squared)
         }
+        HandleKind::Point => Some(plane_point(handle, ray)?.distance(handle.origin)),
         HandleKind::Ring => {
-            if cosine.abs() < EDGE_ON {
-                return None;
-            }
-            let on_plane = ray.origin + direction * (axis.dot(offset) / cosine);
-            let from_center = on_plane - handle.origin;
+            let from_center = plane_point(handle, ray)? - handle.origin;
             let (u, v) = plane_axes(axis);
             Some(from_center.dot(v).atan2(from_center.dot(u)).to_degrees())
         }
@@ -294,6 +318,10 @@ fn outline(viewport: &Viewport, handle: &Handle) -> Option<Vec<Pos2>> {
         HandleKind::Arrow | HandleKind::Box => {
             let tip = viewport.project(handle.origin + handle.axis * size)?;
             (center.distance(tip) >= SHORTEST).then(|| vec![center, tip])
+        }
+        HandleKind::Point => {
+            let faced = handle.axis.dot(ray.direction).abs() >= EDGE_ON;
+            faced.then(|| vec![center, center])
         }
         HandleKind::Ring => {
             if handle.axis.dot(ray.direction).abs() < EDGE_ON {
@@ -359,6 +387,9 @@ fn paint(painter: &egui::Painter, kind: HandleKind, points: &[Pos2], color: Colo
                 Stroke::NONE,
             ));
         }
+        HandleKind::Point => {
+            painter.circle(tip, 5.0, color, Stroke::new(1.5, Color32::WHITE));
+        }
         HandleKind::Box => {
             painter.line_segment([from, tip], stroke);
             let square = egui::Rect::from_center_size(tip, vec2(12.0, 12.0));
@@ -399,6 +430,7 @@ mod tests {
             started: false,
             amount: 7.26,
             grip: 0.0,
+            moved: DVec3::ZERO,
             fine,
         };
         assert_eq!(drag(false).stepped(1.0, 0.1), 7.0);
@@ -419,6 +451,19 @@ mod tests {
     }
 
     #[test]
+    fn points_move_on_their_plane() {
+        let point = handle(HandleKind::Point, DVec3::Z);
+        let eye = DVec3::new(20.0, -30.0, 60.0);
+        let goal = point.origin + DVec3::new(7.0, -2.0, 0.0);
+        let found = plane_point(&point, &ray(eye, goal)).expect("position");
+        assert!(found.abs_diff_eq(goal, 1e-9));
+        assert_eq!(
+            plane_point(&point, &ray(point.origin + DVec3::X, goal)),
+            None
+        );
+    }
+
+    #[test]
     fn a_ring_turns_counterclockwise_and_more_than_once() {
         let ring = handle(HandleKind::Ring, DVec3::Z);
         let eye = DVec3::new(20.0, -30.0, 60.0);
@@ -434,6 +479,8 @@ mod tests {
             from,
             last: from,
             turned: 0.0,
+            start: ring.origin,
+            moved: DVec3::ZERO,
         };
         for degrees in (20..=500).step_by(35) {
             let turned = grabbed.advance(at(f64::from(degrees)));

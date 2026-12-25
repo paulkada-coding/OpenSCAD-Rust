@@ -627,7 +627,7 @@ impl Resize {
         let by = distance * self.per_mm;
         let mut lines: Vec<String> = Vec::new();
         for (_, info) in &self.sizes {
-            for line in self.describe_size(info, by * info.factor) {
+            for line in describe_size(self.label, self.value, info, by * info.factor) {
                 if !lines.contains(&line) {
                     lines.push(line);
                 }
@@ -648,74 +648,80 @@ impl Resize {
         }
         lines
     }
+}
 
-    /// `change` is in the unit of what is written: a diameter changes by twice
-    /// as much as the radius.
-    fn describe_size(&self, info: &ArgumentInfo, change: f64) -> Vec<String> {
-        let new = |name: &str, old: f64| {
-            let (old, new) = (format_number(old), format_number(old + change));
-            if old == new {
-                format!("{name} = {old}")
-            } else {
-                format!("{name} = {old} → {new}")
-            }
-        };
-        let difference = || {
-            let amount = format_number(change.abs());
-            let sign = if change < 0.0 { "−" } else { "+" };
-            format!("{sign} {amount}")
-        };
-        // `size` alone does not say which number.
-        let name = if info.written_as == "size" {
-            self.label
+/// What happens in the code to a number whose value is `value`, for the user.
+/// `change` is in the unit of what is written: a diameter changes by twice as
+/// much as the radius.
+pub(super) fn describe_size(
+    label: &str,
+    value: f64,
+    info: &ArgumentInfo,
+    change: f64,
+) -> Vec<String> {
+    let new = |name: &str, old: f64| {
+        let (old, new) = (format_number(old), format_number(old + change));
+        if old == new {
+            format!("{name} = {old}")
         } else {
-            info.written_as.as_str()
-        };
-        let mut lines = Vec::new();
-        match &info.kind {
-            // The number in the call is replaced by one per size.
-            ArgumentKind::Variable { name: used, .. } if info.shared => {
-                lines.push(format!("{name} = {used} {}", difference()));
+            format!("{name} = {old} → {new}")
+        }
+    };
+    let difference = || {
+        let amount = format_number(change.abs());
+        let sign = if change < 0.0 { "−" } else { "+" };
+        format!("{sign} {amount}")
+    };
+    // `size` alone does not say which number.
+    let name = if info.written_as == "size" {
+        label
+    } else {
+        info.written_as.as_str()
+    };
+    let mut lines = Vec::new();
+    match &info.kind {
+        // The number in the call is replaced by one per size.
+        ArgumentKind::Variable { name: used, .. } if info.shared => {
+            lines.push(format!("{name} = {used} {}", difference()));
+        }
+        ArgumentKind::Literal { value } => lines.push(new(name, *value)),
+        ArgumentKind::Missing { default } => {
+            lines.push(new(name, default.unwrap_or(value)));
+        }
+        ArgumentKind::Expression { text } => {
+            lines.push(format!("{name} = {text} {}", difference()));
+        }
+        ArgumentKind::Variable {
+            name,
+            value,
+            uses,
+            customizer,
+            ..
+        } => {
+            lines.push(match value {
+                Some(value) => new(name, *value),
+                None => format!("{name} = its formula {}", difference()),
+            });
+            match uses.saturating_sub(1) {
+                0 => {}
+                1 => lines.push(format!("{name} is also used in another place.")),
+                others => lines.push(format!("{name} is also used in {others} other places.")),
             }
-            ArgumentKind::Literal { value } => lines.push(new(name, *value)),
-            ArgumentKind::Missing { default } => {
-                lines.push(new(name, default.unwrap_or(self.value)));
-            }
-            ArgumentKind::Expression { text } => {
-                lines.push(format!("{name} = {text} {}", difference()));
-            }
-            ArgumentKind::Variable {
-                name,
-                value,
-                uses,
-                customizer,
-                ..
-            } => {
-                lines.push(match value {
-                    Some(value) => new(name, *value),
-                    None => format!("{name} = its formula {}", difference()),
-                });
-                match uses.saturating_sub(1) {
-                    0 => {}
-                    1 => lines.push(format!("{name} is also used in another place.")),
-                    others => lines.push(format!("{name} is also used in {others} other places.")),
-                }
-                if *customizer {
-                    lines.push(format!("{name} is one of the parameters of the model."));
-                }
+            if *customizer {
+                lines.push(format!("{name} is one of the parameters of the model."));
             }
         }
-        if info.shared {
-            lines.push("The other sizes given by the same number stay as they are.".into());
-        }
-        lines
     }
+    if info.shared {
+        lines.push("The other sizes given by the same number stay as they are.".into());
+    }
+    lines
 }
 
 /// Refuses a number that is not the one the model was made with: the
 /// Customizer can replace the value of a variable, and changing the code would
 /// then have no effect.
-fn check_value(info: &ArgumentInfo, value: f64) -> Result<(), String> {
+pub(super) fn check_value(info: &ArgumentInfo, value: f64) -> Result<(), String> {
     let (name, written) = match &info.kind {
         ArgumentKind::Literal { value } => (&info.written_as, Some(*value)),
         ArgumentKind::Variable { name, value, .. } => (name, *value),

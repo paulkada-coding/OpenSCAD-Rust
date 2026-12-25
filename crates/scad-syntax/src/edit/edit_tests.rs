@@ -465,6 +465,59 @@ fn wrapping_what_is_under_a_call() {
 }
 
 #[test]
+fn points_of_a_polygon() {
+    let source = "w = 10;\npolygon( [[0, 0], [ -5 , w ], [2,3]] , convexity = 2); // mine";
+    let call = at(
+        source,
+        "polygon( [[0, 0], [ -5 , w ], [2,3]] , convexity = 2);",
+    );
+    let found = find_points(source, call, "points").expect("points");
+    assert_eq!(
+        found.points,
+        [
+            [Some(0.0), Some(0.0)],
+            [Some(-5.0), None],
+            [Some(2.0), Some(3.0)]
+        ]
+    );
+    assert_eq!(found.variable, None);
+    let changes = [(1, [Some(4.5), None]), (2, [Some(2.0), Some(-1.0)])];
+    assert_eq!(
+        applied(source, change_points(source, call, "points", &changes)),
+        "w = 10;\npolygon( [[0, 0], [ 4.5 , w ], [2,-1]] , convexity = 2); // mine"
+    );
+    assert_refused(
+        change_points(source, call, "points", &[(1, [None, Some(1.0)])]),
+        "not a number",
+    );
+    assert_refused(
+        change_points(source, call, "points", &[(3, [Some(1.0), None])]),
+        "only 3 points",
+    );
+
+    // In a variable, used twice.
+    let source = "p = [[0, 0], [5, 0], [0, 5]];\npolygon(points = p);\npolygon(p);\n";
+    let call = at(source, "polygon(points = p);");
+    let found = find_points(source, call, "points").expect("points");
+    assert_eq!(found.variable, Some(("p".to_string(), 2)));
+    assert_eq!(
+        applied(
+            source,
+            change_points(source, call, "points", &[(1, [Some(6.0), Some(1.0)])])
+        ),
+        source.replace("[5, 0]", "[6, 1]")
+    );
+
+    for formula in [
+        "polygon([for (i = [0:3]) [i, i * i]]);",
+        "polygon(concat([[0, 0]], [[1, 1]]));",
+        "polygon([[0, 0, 0], [1, 0], [0, 1]]);",
+    ] {
+        assert!(find_points(formula, at(formula, formula), "points").is_err());
+    }
+}
+
+#[test]
 fn wrapping_a_statement_in_calls() {
     let calls = "translate([0, 0, 1]) linear_extrude(5)";
     for (source, expected) in [

@@ -11,6 +11,9 @@
 
 mod combine;
 mod delete;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod duplicate;
 mod extrude;
 #[cfg(test)]
@@ -58,6 +61,7 @@ fn all() -> Vec<Box<dyn Tool>> {
         Box::new(insert::Insert::default()),
         Box::new(sketch::Sketch::default()),
         Box::new(extrude::Extrude::default()),
+        Box::new(drawing::EditDrawing::default()),
         Box::new(move_tool::Move::default()),
         Box::new(rotate::Rotate::default()),
         Box::new(scale::Scale::default()),
@@ -692,6 +696,7 @@ impl Tools {
                     started: true,
                     amount: 0.0,
                     grip: 0.0,
+                    moved: DVec3::ZERO,
                     fine: false,
                 };
                 tool.drag(handle, &drag, &target);

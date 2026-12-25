@@ -330,6 +330,7 @@ fn a_cancelled_drag_keeps_the_drawing() {
             started,
             amount,
             grip: 10.0,
+            moved: DVec3::ZERO,
             fine: false,
         };
         tool.drag(0, &drag(0.0, true), target);

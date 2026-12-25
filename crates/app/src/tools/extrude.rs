@@ -9,14 +9,13 @@ use std::cell::RefCell;
 use eframe::egui::{self, Color32, DragValue, Key};
 use geometry::Mesh;
 use geometry::csg::SourceRef;
-use geometry::glam::{DMat4, DVec3, DVec4};
-use geometry::{cos_degrees, sin_degrees};
+use geometry::glam::{DMat4, DVec3};
 use scad_syntax::edit::{format_number, wrap_in_calls};
 
 use super::gizmo::{Drag, Handle, HandleKind};
 use super::move_tool::dragged;
 use super::{
-    Change, Code, Follow, Preview, Target, Tool, fillet, millimeters, number_field, outline,
+    Change, Code, Follow, Preview, Target, Tool, fillet, math, millimeters, number_field, outline,
 };
 use crate::selection::text_range;
 
@@ -122,11 +121,7 @@ impl Extrude {
             Way::Turn => {
                 let count = (SIDES * self.angle.abs() / 360.0).ceil().max(1.0);
                 let places: Vec<DMat4> = (0..=count as u32)
-                    .map(|i| {
-                        let angle = self.angle * f64::from(i) / count;
-                        let out = DVec4::new(cos_degrees(angle), sin_degrees(angle), 0.0, 0.0);
-                        DMat4::from_cols(out, DVec4::Z, DVec4::Y, DVec4::W)
-                    })
+                    .map(|i| math::upright(self.angle * f64::from(i) / count))
                     .collect();
                 swept(drawing, &places, self.angle.abs() >= 360.0)
             }

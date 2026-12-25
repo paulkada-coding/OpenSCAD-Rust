@@ -44,6 +44,8 @@ pub struct Object {
     picked: usize,
     /// It is part of a 2D drawing.
     flat: bool,
+    /// The evaluation of the statement that made the clicked copy.
+    pub occurrence: u32,
 }
 
 /// Which directions the numbers and the handles of a tool follow.
@@ -95,6 +97,9 @@ impl Object {
             .copied()
             .flatten()
             .ok_or("This code did not make any object.")?;
+        let occurrence = provenance
+            .occurrence_around(samples[picked], link.source)
+            .ok_or("This code did not make any object.")?;
         let mut copies: Vec<Vec<[DVec3; 3]>> = vec![Vec::new(); samples.len()];
         for (index, instance) in provenance.triangle_labels().iter().enumerate() {
             let copy = copy_of_instance.get(*instance as usize).copied().flatten();
@@ -134,6 +139,7 @@ impl Object {
             copies: copies.into_iter().map(Mesh::from_triangle_soup).collect(),
             picked,
             flat: provenance.is_flat(),
+            occurrence,
         };
         let flat = |frame: &Frame| !frame.placements.iter().all(math::is_invertible);
         if [&object.whole, &object.placed, &object.own]
