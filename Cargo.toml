@@ -18,9 +18,13 @@ all = { level = "warn", priority = -1 }
 [profile.dev]
 # Geometry and rendering code is unusably slow without some optimization.
 opt-level = 1
+# Backtraces keep file and line; full debug information takes gigabytes in
+# `target` and only a step-by-step debugger needs it.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 lto = "thin"

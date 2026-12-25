@@ -35,6 +35,7 @@ Repository: https://github.com/paulkada-coding/OpenSCAD-Rust (branch `main`).
 | 2026-11-01 | Model → code picking with a **CPU raycast** (not a GPU ID buffer); selection drawn in **blue** | Raycast: simple, testable without a GPU, reusable by direct modelling and the AI, < 1 ms on the user's models. Blue: the model is already OpenSCAD yellow, back faces green, `#` red |
 | 2026-11-28 | Per-user **Inno Setup** installer (`PrivilegesRequired=lowest`), **GitHub Releases**, and **in-app updates** (`ureq` + rustls, `SHA256SUMS.txt` verification) | Users can install and update silently without administrator rights or compiling Rust; checksum verification prevents running unverified downloads; portable copies link to the Releases page |
 | 2026-12-24 | **Manifold 4.0** and **wgpu 31**, on the user's request, although OpenSCAD still uses Manifold 3.5.5 and egui wgpu 30 | Same solids as OpenSCAD, with other triangulations of flat faces. 2D stays on Clipper2, like OpenSCAD. `third_party/` goes away when egui supports wgpu 31 |
+| 2026-12-25 | Dev builds carry only line tables for our crates and **no debug information for dependencies**; delete `target/debug` after large dependency updates | `target` had grown to 31 GB: Cargo never removes the files of older builds. Backtraces still show file and line |
 
 ## Stack
 
