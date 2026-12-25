@@ -66,42 +66,98 @@ pub fn border(mesh: &Mesh, triangles: &[u32]) -> Option<Vec<Vec<DVec3>>> {
 /// it is after moving by `distance` along its normal: material to add when
 /// positive, to cut away when negative.
 pub fn piece(lines: &[Vec<DVec3>], normal: DVec3, distance: f64) -> Option<String> {
-    let turn = turn_towards(normal);
-    let m = math::matrix_of(&Transform::Rotate(turn));
-    let [u, v, w] = [m.x_axis, m.y_axis, m.z_axis].map(|axis| axis.truncate());
+    let points: Vec<DVec3> = lines.iter().flatten().copied().collect();
+    let plane = Plane::new(normal, &points);
     let flat: Vec<Vec<DVec2>> = lines
         .iter()
-        .map(|line| {
-            let points = line.iter().map(|p| DVec2::new(p.dot(u), p.dot(v)));
-            without_useless_points(points.collect())
-        })
+        .map(|line| without_useless_points(line.iter().map(|p| plane.flat(*p)).collect()))
         .filter(|line| line.len() >= 3)
         .collect();
     let (corner, shape) = profile(&flat)?;
 
-    let count = lines.iter().map(Vec::len).sum::<usize>() as f64;
-    let level = lines.iter().flatten().map(|p| p.dot(w)).sum::<f64>() / count;
     // From one end to the other, along the normal.
     let (from, to) = if distance > 0.0 {
         (-OVERLAP, distance)
     } else {
         (distance, OVERLAP)
     };
-    let low = if normal.dot(w) > 0.0 {
-        level + from
-    } else {
-        level - to
-    };
-    let position = u * corner.x + v * corner.y + w * low;
-    let mut code = placed(&position.to_array());
-    if turn != [0.0; 3] {
-        code.push_str(&format!("rotate({}) ", numbers(&turn)));
+    Some(plane.extrusion(corner, &shape, from, to))
+}
+
+/// The plane of a face, with the axes of the code written on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plane {
+    /// The angles of the `rotate()` in the code.
+    turn: [f64; 3],
+    /// The axes of the 2D shapes, and the direction they are extruded in.
+    pub u: DVec3,
+    pub v: DVec3,
+    w: DVec3,
+    /// Position along `w`.
+    level: f64,
+    /// Whether `w` goes out of the face, and not into it.
+    pub outward: bool,
+}
+
+impl Plane {
+    /// The plane with this normal through some points (one at least).
+    pub fn new(normal: DVec3, points: &[DVec3]) -> Self {
+        let turn = turn_towards(normal);
+        let m = math::matrix_of(&Transform::Rotate(turn));
+        let [u, v, w] = [m.x_axis, m.y_axis, m.z_axis].map(|axis| axis.truncate());
+        Self {
+            turn,
+            u,
+            v,
+            w,
+            level: points.iter().map(|p| p.dot(w)).sum::<f64>() / points.len() as f64,
+            outward: normal.dot(w) > 0.0,
+        }
     }
-    code.push_str(&format!(
-        "linear_extrude({}) {shape}",
-        format_number(to - from)
-    ));
-    Some(code)
+
+    pub fn normal(&self) -> DVec3 {
+        if self.outward { self.w } else { -self.w }
+    }
+
+    /// Whether its axes are those of the model.
+    pub fn is_aligned(&self) -> bool {
+        self.w.to_array().iter().any(|x| x.abs() > 1.0 - 1e-9)
+    }
+
+    /// Whether two planes are the same, apart from rounding.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.turn == other.turn
+            && self.outward == other.outward
+            && (self.level - other.level).abs() < SAME
+    }
+
+    pub fn flat(&self, p: DVec3) -> DVec2 {
+        DVec2::new(p.dot(self.u), p.dot(self.v))
+    }
+
+    pub fn point(&self, p: DVec2) -> DVec3 {
+        self.u * p.x + self.v * p.y + self.w * self.level
+    }
+
+    /// The code of a 2D shape with its origin at a point of the plane, extruded
+    /// between two distances from it along the normal.
+    pub fn extrusion(&self, at: DVec2, shape: &str, from: f64, to: f64) -> String {
+        let low = if self.outward {
+            self.level + from
+        } else {
+            self.level - to
+        };
+        let position = self.u * at.x + self.v * at.y + self.w * low;
+        let mut code = placed(&position.to_array());
+        if self.turn != [0.0; 3] {
+            code.push_str(&format!("rotate({}) ", numbers(&self.turn)));
+        }
+        code.push_str(&format!(
+            "linear_extrude({}) {shape}",
+            format_number(to - from)
+        ));
+        code
+    }
 }
 
 /// The angles of a `rotate()` that turns Z along a direction or, when that
@@ -130,7 +186,7 @@ fn turn_towards(normal: DVec3) -> [f64; 3] {
 }
 
 /// Drops the points along straight lines, and begins at the lowest corner.
-fn without_useless_points(mut points: Vec<DVec2>) -> Vec<DVec2> {
+pub fn without_useless_points(mut points: Vec<DVec2>) -> Vec<DVec2> {
     points.dedup_by(|a, b| a.distance(*b) < SAME);
     while points.len() > 1 && points[0].distance(points[points.len() - 1]) < SAME {
         points.pop();
@@ -159,12 +215,12 @@ fn without_useless_points(mut points: Vec<DVec2>) -> Vec<DVec2> {
 }
 
 /// Twice the area inside a closed line, negative when it goes clockwise.
-fn double_area(line: &[DVec2]) -> f64 {
+pub fn double_area(line: &[DVec2]) -> f64 {
     let next = line.iter().cycle().skip(1);
     line.iter().zip(next).map(|(a, b)| a.perp_dot(*b)).sum()
 }
 
-fn bounds(line: &[DVec2]) -> (DVec2, DVec2) {
+pub fn bounds(line: &[DVec2]) -> (DVec2, DVec2) {
     line.iter()
         .fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(low, high), &p| {
             (low.min(p), high.max(p))
@@ -172,7 +228,7 @@ fn bounds(line: &[DVec2]) -> (DVec2, DVec2) {
 }
 
 /// The 2D code of an outline, with the point to put its origin at.
-fn profile(lines: &[Vec<DVec2>]) -> Option<(DVec2, String)> {
+pub fn profile(lines: &[Vec<DVec2>]) -> Option<(DVec2, String)> {
     let size = |i: usize| double_area(&lines[i]).abs();
     let outer = (0..lines.len()).max_by(|&a, &b| size(a).total_cmp(&size(b)))?;
     let simple: Option<Vec<(DVec2, String)>> = lines
@@ -255,7 +311,7 @@ fn circle(line: &[DVec2]) -> Option<(DVec2, String)> {
 }
 
 /// `[1, 2.5]`.
-fn numbers(values: &[f64]) -> String {
+pub fn numbers(values: &[f64]) -> String {
     let items: Vec<String> = values.iter().map(|v| format_number(*v)).collect();
     format!("[{}]", items.join(", "))
 }

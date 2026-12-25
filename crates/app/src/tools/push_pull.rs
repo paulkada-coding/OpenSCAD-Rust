@@ -219,33 +219,57 @@ impl Tool for PushPull {
     }
 }
 
-impl Face {
-    fn new(picked: &Picked<'_>, code: &Code<'_>) -> Result<Self, String> {
+/// The only selected face, and the code that made it.
+pub(super) struct FaceCode<'a> {
+    /// In `Topology::faces`.
+    pub index: usize,
+    /// Its largest triangle, the one with the most accurate direction.
+    pub largest: usize,
+    pub selection: Selection,
+    pub instance: &'a Instance,
+}
+
+impl<'a> FaceCode<'a> {
+    pub fn of(picked: &Picked<'_>, code: &Code<'a>) -> Result<Self, String> {
+        const UNKNOWN: &str = "The code of this face is not known.";
         let &[index] = picked.selected else {
             return Err("Select one face only.".into());
         };
-        let mesh = picked.mesh;
-        let face = &picked.topology.faces()[index];
         let area = |t: u32| {
-            let [a, b, c] = mesh.triangle(t as usize);
+            let [a, b, c] = picked.mesh.triangle(t as usize);
             (b - a).cross(c - a).length_squared()
         };
-        // The one with the most accurate direction.
-        let largest = face
+        let largest = picked.topology.faces()[index]
             .triangles
             .iter()
             .copied()
             .max_by(|&a, &b| area(a).total_cmp(&area(b)))
             .ok_or(CLICK_A_FACE)? as usize;
-        let selection = code
-            .provenance
-            .select(largest)
-            .ok_or("The code of this face is not known.")?;
-        let instance = code
-            .provenance
+        let provenance = code.provenance;
+        let selection = provenance.select(largest).ok_or(UNKNOWN)?;
+        let instance = provenance
             .instances()
             .get(selection.instance as usize)
-            .ok_or("The code of this face is not known.")?;
+            .ok_or(UNKNOWN)?;
+        Ok(Self {
+            index,
+            largest,
+            selection,
+            instance,
+        })
+    }
+}
+
+impl Face {
+    fn new(picked: &Picked<'_>, code: &Code<'_>) -> Result<Self, String> {
+        let mesh = picked.mesh;
+        let FaceCode {
+            index,
+            largest,
+            selection,
+            instance,
+        } = FaceCode::of(picked, code)?;
+        let face = &picked.topology.faces()[index];
 
         let (origin, normal, border) = match face.kind {
             FaceKind::Plane { origin, normal } => (
@@ -403,7 +427,7 @@ fn in_open_file(link: &Link, code: &Code<'_>) -> Result<(), String> {
 
 /// The statement a new piece is added to: the whole object, as the open file
 /// has it at its top level. There the coordinates are those of the model.
-fn place_of_piece(
+pub(super) fn place_of_piece(
     instance: &Instance,
     selection: &Selection,
     code: &Code<'_>,

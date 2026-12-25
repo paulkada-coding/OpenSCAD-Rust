@@ -19,6 +19,8 @@ use super::{Change, Follow, Preview, Target, Tool, millimeters, number_field};
 use crate::elements::PickMode;
 use plan::{Analysis, Plan, analyze};
 
+pub use code::sides_argument;
+
 /// More edges than anybody clicks.
 const MOST_EDGES: usize = 200;
 const HANDLE_COLOR: Color32 = Color32::from_rgb(240, 130, 30);

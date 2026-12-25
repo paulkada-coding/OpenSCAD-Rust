@@ -398,6 +398,12 @@ impl Roundness {
     }
 }
 
+/// How the last argument of a round shape is written in this file: nothing when
+/// the file already says how round things are.
+pub fn sides_argument(text: &str) -> String {
+    Roundness::of(text).for_edges()
+}
+
 /// The names of the modules in the file; the empty ones are not used.
 struct Modules {
     edge: (&'static Helper, String),

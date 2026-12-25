@@ -1085,7 +1085,9 @@ impl ViewerApp {
             && ctx.input_mut(|i| i.consume_shortcut(&CLEAR_SELECTION))
         {
             if self.tools.can_cancel() {
-                self.tools.cancel();
+                self.tools.cancel_drag();
+            } else if self.tools.back() {
+                ctx.request_repaint();
             } else if has_selection {
                 self.handle_selection_event(SelectionEvent::Clear);
             } else {
@@ -1877,7 +1879,9 @@ impl eframe::App for ViewerApp {
         let (response, dragged) = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                let response = self.viewport.ui(ui, &render_state);
+                let mut response = self.viewport.ui(ui, &render_state);
+                self.tools
+                    .draw_ui(ui, &mut self.viewport, &mut response, &view);
                 let event = self.tools.handles_ui(ui, &self.viewport, &view);
                 (response, event)
             })

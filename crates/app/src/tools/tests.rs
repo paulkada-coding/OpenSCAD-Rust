@@ -518,7 +518,7 @@ struct Desk {
 impl Desk {
     /// `None` without a usable GPU. The Move tool is in use on the first
     /// object of the code.
-    fn new(code: &str) -> Option<Self> {
+    fn new(code: &str, tool: &str) -> Option<Self> {
         use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions};
         let gpu = pollster::block_on(async {
             let instance =
@@ -563,7 +563,7 @@ impl Desk {
             rendered,
             selection,
         };
-        let index = desk.tools.tools.iter().position(|t| t.label() == "Move");
+        let index = desk.tools.tools.iter().position(|t| t.label() == tool);
         let view = Ok(view(&desk.rendered, &desk.selection));
         desk.tools.update(&view);
         assert_eq!(
@@ -590,7 +590,8 @@ impl Desk {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
-                    viewport.ui(ui, gpu);
+                    let mut response = viewport.ui(ui, gpu);
+                    tools.draw_ui(ui, viewport, &mut response, &view);
                     let event = tools.handles_ui(ui, viewport, &view);
                     if event != ToolEvent::None {
                         result = event;
@@ -646,7 +647,7 @@ fn view<'a>(rendered: &'a Rendered, selection: &'a Selection) -> View<'a> {
 
 #[test]
 fn a_handle_takes_the_mouse_from_the_camera() {
-    let Some(mut desk) = Desk::new("cube(10);") else {
+    let Some(mut desk) = Desk::new("cube(10);", "Move") else {
         return;
     };
     let center = DVec3::splat(5.0);
@@ -694,4 +695,52 @@ fn a_handle_takes_the_mouse_from_the_camera() {
     desk.press_and_move(&[corner, corner + egui::vec2(30.0, 0.0), end]);
     assert_eq!(desk.release(end), ToolEvent::None);
     assert!(desk.screen(edge).distance(before) > 10.0);
+}
+
+#[test]
+fn drawing_takes_the_mouse_from_the_camera() {
+    let Some(mut desk) = Desk::new("cube(10);", "Sketch") else {
+        return;
+    };
+    let index = desk.tools.active.expect("tool");
+    let mouse = |desk: &Desk| desk.tools.tools[index].mouse();
+    assert_eq!(mouse(&desk), Mouse::Select);
+    // Beside the cube: the ground, which is then seen from above.
+    let corner = egui::pos2(20.0, 580.0);
+    desk.press_and_move(&[corner]);
+    assert_eq!(desk.release(corner), ToolEvent::None);
+    assert_eq!(mouse(&desk), Mouse::Draw);
+    let origin = desk.screen(DVec3::ZERO);
+    let up = desk.screen(DVec3::Y);
+    assert!((up.x - origin.x).abs() < 0.5 && up.y < origin.y);
+    desk.frame(Vec::new());
+
+    // A rectangle, from a corner to the opposite one with the button down.
+    let (from, to) = (egui::pos2(300.0, 200.0), egui::pos2(500.0, 400.0));
+    desk.press_and_move(&[from, egui::pos2(400.0, 300.0), to]);
+    assert_eq!(desk.screen(DVec3::ZERO), origin, "the camera has moved");
+    assert_eq!(desk.release(to), ToolEvent::None);
+    assert_eq!(mouse(&desk), Mouse::Look);
+    desk.frame(Vec::new());
+
+    // Its arrow gives the height.
+    let cached = desk.tools.cached.as_ref().expect("objects");
+    let arrow = desk.tools.tools[index].handles(&cached.target(None))[0];
+    assert_eq!(arrow.axis, DVec3::Z);
+    let at = |desk: &Desk, height: f64| desk.screen(arrow.origin + DVec3::Z * height);
+    let grip = (0..4000)
+        .map(|i| f64::from(i) * 0.01)
+        .find(|z| at(&desk, *z).distance(at(&desk, 0.0)) >= 50.0)
+        .expect("a point on the arrow");
+    let path: Vec<_> = [0.0, 1.0, 3.0, 4.0]
+        .iter()
+        .map(|z| at(&desk, grip + z))
+        .collect();
+    desk.press_and_move(&path);
+    let ToolEvent::Apply { change, .. } = desk.release(path[3]) else {
+        panic!("nothing was done");
+    };
+    let text = apply_edits(&desk.rendered.text, &change.edits).expect("apply");
+    assert!(text.starts_with("cube(10);\n"), "{text}");
+    assert!(text.contains("linear_extrude(4) square(["), "{text}");
 }

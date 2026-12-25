@@ -50,14 +50,14 @@ pub(super) fn model(text: &str) -> Model {
 
 impl Model {
     /// First point of the surface seen from `from`, with its triangle.
-    fn seen(&self, from: DVec3, direction: DVec3) -> Option<(DVec3, usize)> {
+    pub fn seen(&self, from: DVec3, direction: DVec3) -> Option<(DVec3, usize)> {
         let hit = self.mesh.raycast(from, direction)?;
         Some((from + direction * hit.t, hit.triangle))
     }
 
     /// The face at a point, seen from outside.
     #[track_caller]
-    fn face(&self, point: DVec3, normal: DVec3) -> usize {
+    pub fn face(&self, point: DVec3, normal: DVec3) -> usize {
         let seen = self.seen(point + normal * 0.01, -normal);
         let (at, triangle) = seen.expect("a face");
         assert!(at.distance(point) < 1e-3, "{}: {at} {point}", self.text);
@@ -183,7 +183,7 @@ fn check_size(before: &Model, point: DVec3, normal: DVec3, distance: f64) -> Out
 
 /// A point and the normal of the sides that have a size, in the coordinates
 /// of the shape.
-fn sides(shape: &InstanceShape) -> Vec<(DVec3, DVec3)> {
+pub(super) fn sides(shape: &InstanceShape) -> Vec<(DVec3, DVec3)> {
     let ends = |low: DVec3, high: DVec3| vec![(low, -DVec3::Z), (high, DVec3::Z)];
     match *shape {
         InstanceShape::Cube { size, center } => {
@@ -222,7 +222,7 @@ fn sides(shape: &InstanceShape) -> Vec<(DVec3, DVec3)> {
 }
 
 /// The same in the model, for the outside of the material.
-fn in_model(instance: &Instance, (point, normal): (DVec3, DVec3)) -> (DVec3, DVec3) {
+pub(super) fn in_model(instance: &Instance, (point, normal): (DVec3, DVec3)) -> (DVec3, DVec3) {
     let m = instance.placement;
     let across = (m.inverse().transpose() * normal.extend(0.0)).truncate();
     let across = across.normalize();
