@@ -8,6 +8,7 @@ use std::collections::HashMap;
 pub mod csg;
 mod csg_text;
 mod format;
+pub mod instance;
 mod trig;
 
 pub use csg_text::to_csg_text;

@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use geometry::csg::{Node, NodeKind, OffsetKind, SourceRef};
 use geometry::glam::{DAffine3, DMat4, DVec2, DVec3};
+use geometry::instance::{Instance, InstanceShape};
 use manifold::clipper::Join;
 use manifold::{FillRule, Manifold, OpType};
 
@@ -21,11 +22,11 @@ use crate::{Diagnostic, Level, Place, RenderError, RenderOptions, primitives};
 pub enum Geom {
     #[default]
     Empty,
-    /// Exact primitive tessellation, not yet in the kernel; `source` is an
-    /// index into [`Evaluator::sources`].
+    /// Exact primitive tessellation, not yet in the kernel; `instance` is
+    /// an index into [`Evaluator::instances`].
     Poly {
         ps: PolySet,
-        source: Option<u32>,
+        instance: Option<u32>,
     },
     Solid(Manifold),
     Planar(Planar),
@@ -43,9 +44,9 @@ impl Geom {
     pub fn transform(self, m: &DMat4) -> Self {
         match self {
             Self::Empty => Self::Empty,
-            Self::Poly { mut ps, source } => {
+            Self::Poly { mut ps, instance } => {
                 ps.transform(m);
-                Self::Poly { ps, source }
+                Self::Poly { ps, instance }
             }
             Self::Solid(s) => {
                 if !m.is_finite() || m.determinant() == 0.0 {
@@ -86,10 +87,18 @@ pub struct Evaluator<'a> {
     color: Option<[f64; 4]>,
     /// Sources of the node being evaluated and of its ancestors.
     path: Vec<SourceRef>,
-    /// Kernel original ID -> index into `sources`.
-    pub original_sources: HashMap<u32, u32>,
+    /// Every object evaluated so far, one per copy.
+    pub instances: Vec<Instance>,
+    /// Kernel original ID -> index into `instances`.
+    pub original_instances: HashMap<u32, u32>,
     /// World transform of the node being evaluated.
     world: DMat4,
+    /// Transform given to new instances. Like `world`, but it starts again
+    /// from the identity inside a `resize()`, whose scaling is known only
+    /// after its children: the instances are completed then.
+    placement: DMat4,
+    /// Whether the node being evaluated is taken away from the model.
+    subtracted: bool,
     /// `#` subtrees, already in world coordinates.
     pub highlighted: Vec<Geom>,
     /// `%` subtrees with their world transform, rendered at the end.
@@ -117,8 +126,11 @@ impl<'a> Evaluator<'a> {
             source_index: HashMap::new(),
             color: None,
             path: Vec::new(),
-            original_sources: HashMap::new(),
+            instances: Vec::new(),
+            original_instances: HashMap::new(),
             world: DMat4::IDENTITY,
+            placement: DMat4::IDENTITY,
+            subtracted: false,
             highlighted: Vec::new(),
             background: Vec::new(),
             in_background: false,
@@ -128,11 +140,12 @@ impl<'a> Evaluator<'a> {
 
     /// Evaluates a subtree marked `%` for display only.
     pub fn eval_background(&mut self, node: &Node, world: DMat4) -> Result<Geom> {
-        let saved = (self.world, self.in_background);
+        let saved = (self.world, self.placement, self.in_background);
         self.world = world;
+        self.placement = affine(world);
         self.in_background = true;
         let g = self.eval(node);
-        (self.world, self.in_background) = saved;
+        (self.world, self.placement, self.in_background) = saved;
         Ok(g?.transform(&world))
     }
 
@@ -203,16 +216,37 @@ impl<'a> Evaluator<'a> {
         )
     }
 
-    /// Tags a kernel solid built for `node` as an original mesh, so that
-    /// its triangles can be traced back to the node.
+    /// Records a new object made by the code at `source`, placed where the
+    /// node being evaluated is. Returns its index into `instances`.
+    fn instance_id(&mut self, source: Option<SourceRef>, shape: InstanceShape) -> Option<u32> {
+        let source = self.source_id(source)?;
+        let id = self.instances.len() as u32;
+        self.instances.push(Instance {
+            source,
+            placement: self.placement,
+            shape,
+            subtracted: self.subtracted,
+            resized: false,
+        });
+        Some(id)
+    }
+
+    /// Tags a kernel solid computed for `node` from its children as an
+    /// original mesh, so that its triangles can be traced back to the node.
+    /// The children's shapes no longer describe it.
     fn tag(&mut self, m: Manifold, source: Option<SourceRef>) -> Manifold {
-        let Some(id) = self.source_id(source) else {
-            return m;
-        };
+        match self.instance_id(source, InstanceShape::Other) {
+            Some(id) => self.trace(m, id),
+            None => m,
+        }
+    }
+
+    /// Gives a kernel solid a fresh original ID, traced back to an instance.
+    fn trace(&mut self, m: Manifold, instance: u32) -> Manifold {
         let m = m.as_original();
         let original = m.original_id();
         if original >= 0 {
-            self.original_sources.insert(original as u32, id);
+            self.original_instances.insert(original as u32, instance);
         }
         m
     }
@@ -221,7 +255,7 @@ impl<'a> Evaluator<'a> {
     pub fn kernel_solid(&mut self, g: Geom) -> Option<Manifold> {
         match g {
             Geom::Solid(m) => Some(m),
-            Geom::Poly { ps, source } => {
+            Geom::Poly { ps, instance } => {
                 let mesh = ps.triangulate();
                 let m = match Manifold::from_mesh(&mesh) {
                     Ok(m) => m,
@@ -255,16 +289,10 @@ impl<'a> Evaluator<'a> {
                         }
                     },
                 };
-                // A fresh original ID, so its triangles can be traced back.
-                let Some(id) = source else {
-                    return Some(m);
-                };
-                let m = m.as_original();
-                let original = m.original_id();
-                if original >= 0 {
-                    self.original_sources.insert(original as u32, id);
-                }
-                Some(m)
+                Some(match instance {
+                    Some(id) => self.trace(m, id),
+                    None => m,
+                })
             }
             Geom::Empty | Geom::Planar(_) => None,
         }
@@ -313,7 +341,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
             NodeKind::Difference => {
-                let children = self.eval_children(&node.children)?;
+                let children = self.eval_operands(&node.children, true)?;
                 self.difference(children, src)
             }
             NodeKind::Intersection => {
@@ -321,10 +349,11 @@ impl<'a> Evaluator<'a> {
                 self.intersection(children, src)
             }
             NodeKind::Multmatrix(m) => {
-                let saved = self.world;
-                self.world = saved * *m;
+                let saved = (self.world, self.placement);
+                self.world *= *m;
+                self.placement *= affine(*m);
                 let children = self.eval_children(&node.children);
-                self.world = saved;
+                (self.world, self.placement) = saved;
                 let g = self.union(children?, src);
                 g.transform(m)
             }
@@ -337,9 +366,18 @@ impl<'a> Evaluator<'a> {
                 self.minkowski(children, src)?
             }
             NodeKind::Resize { size, auto, .. } => {
-                let children = self.eval_children(&node.children)?;
-                let g = self.union(children, src);
-                self.resize(g, *size, *auto)
+                let first = self.instances.len();
+                let saved = std::mem::replace(&mut self.placement, DMat4::IDENTITY);
+                let children = self.eval_children(&node.children);
+                self.placement = saved;
+                let g = self.union(children?, src);
+                let m = DMat4::from_scale(resize_scale(&g, *size, *auto));
+                let resized = size.max_element() > 0.0;
+                for instance in &mut self.instances[first..] {
+                    instance.placement = saved * m * instance.placement;
+                    instance.resized |= resized;
+                }
+                g.transform(&m)
             }
             NodeKind::Fill => match self.planar_children(node)? {
                 Some(p) => planar_geom(p.without_holes()),
@@ -399,7 +437,14 @@ impl<'a> Evaluator<'a> {
                         scale: *scale,
                         tessellation: *tessellation,
                     };
-                    self.poly(extrude::linear_extrude(&p, &params), src)
+                    let shape = InstanceShape::LinearExtrude {
+                        height: params.height,
+                        direction: extrude::linear_direction(params.direction),
+                        center: params.center,
+                        twist: params.twist,
+                        scale: params.scale.max(DVec2::ZERO),
+                    };
+                    self.poly(extrude::linear_extrude(&p, &params), src, shape)
                 }
                 None => Geom::Empty,
             },
@@ -416,7 +461,13 @@ impl<'a> Evaluator<'a> {
                         tessellation: *tessellation,
                     };
                     match extrude::rotate_extrude(&p, &params) {
-                        Ok(ps) => self.poly(ps, src),
+                        Ok(ps) => {
+                            let shape = InstanceShape::RotateExtrude {
+                                angle: params.angle.clamp(-360.0, 360.0),
+                                start: params.start,
+                            };
+                            self.poly(ps, src, shape)
+                        }
                         Err(e) => {
                             self.error(e.message(), src);
                             Geom::Empty
@@ -425,12 +476,23 @@ impl<'a> Evaluator<'a> {
                 }
                 None => Geom::Empty,
             },
-            NodeKind::Cube { size, center } => self.poly(primitives::cube(*size, *center), src),
+            NodeKind::Cube { size, center } => self.poly(
+                primitives::cube(*size, *center),
+                src,
+                InstanceShape::Cube {
+                    size: *size,
+                    center: *center,
+                },
+            ),
             NodeKind::Sphere {
                 r,
                 octa,
                 tessellation,
-            } => self.poly(primitives::sphere(*r, *octa, tessellation), src),
+            } => self.poly(
+                primitives::sphere(*r, *octa, tessellation),
+                src,
+                InstanceShape::Sphere { r: *r },
+            ),
             NodeKind::Cylinder {
                 h,
                 r1,
@@ -440,13 +502,19 @@ impl<'a> Evaluator<'a> {
             } => self.poly(
                 primitives::cylinder(*h, *r1, *r2, *center, tessellation),
                 src,
+                InstanceShape::Cylinder {
+                    h: *h,
+                    r1: *r1,
+                    r2: *r2,
+                    center: *center,
+                },
             ),
             NodeKind::Polyhedron { points, faces, .. } => {
                 let r = primitives::polyhedron(points, faces);
                 for w in r.warnings {
                     self.warn(w, src);
                 }
-                self.poly(Some(r.polyset), src)
+                self.poly(Some(r.polyset), src, InstanceShape::Other)
             }
             NodeKind::Square { size, center } => {
                 primitives::square(*size, *center).map_or(Geom::Empty, Geom::Planar)
@@ -467,26 +535,37 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Wraps a primitive mesh, remembering where it came from.
-    pub fn poly(&mut self, ps: Option<PolySet>, source: Option<SourceRef>) -> Geom {
+    /// Wraps a primitive mesh, remembering where it came from and what it is.
+    pub fn poly(
+        &mut self,
+        ps: Option<PolySet>,
+        source: Option<SourceRef>,
+        shape: InstanceShape,
+    ) -> Geom {
         match ps {
             Some(ps) if !ps.is_empty() => Geom::Poly {
                 ps,
-                source: self.source_id(source),
+                instance: self.instance_id(source, shape),
             },
             _ => Geom::Empty,
         }
     }
 
-    /// Evaluates the children of `parent`, setting aside `%` subtrees and
-    /// collecting `#` ones.
     /// The implicit union of the program's top-level nodes.
     pub fn eval_top(&mut self, nodes: &[Node]) -> Result<Geom> {
         let children = self.eval_children(nodes)?;
         Ok(self.union(children, None))
     }
 
+    /// Evaluates the children of a node, setting aside `%` subtrees and
+    /// collecting `#` ones.
     fn eval_children(&mut self, children: &[Node]) -> Result<Vec<Geom>> {
+        self.eval_operands(children, false)
+    }
+
+    /// Like `eval_children`; in a `difference`, the children after the first
+    /// are marked as subtracted.
+    fn eval_operands(&mut self, children: &[Node], difference: bool) -> Result<Vec<Geom>> {
         let mut out = Vec::with_capacity(children.len());
         let mut sources = Vec::with_capacity(children.len());
         for child in children {
@@ -496,7 +575,12 @@ impl<'a> Evaluator<'a> {
                 }
                 continue;
             }
-            let g = self.eval(child)?;
+            let saved = self.subtracted;
+            // Subtracting from something subtracted adds to the model.
+            self.subtracted = saved ^ (difference && !out.is_empty());
+            let g = self.eval(child);
+            self.subtracted = saved;
+            let g = g?;
             if child.modifiers.highlight && !self.in_background && !matches!(g, Geom::Empty) {
                 self.highlighted.push(g.clone().transform(&self.world));
             }
@@ -765,44 +849,51 @@ impl<'a> Evaluator<'a> {
         self.check_cancel()?;
         Ok(Manifold::batch_union(&parts).as_original())
     }
+}
 
-    fn resize(&mut self, g: Geom, size: DVec3, auto: [bool; 3]) -> Geom {
-        let (min, max, dims) = match &g {
-            Geom::Empty => return g,
-            Geom::Poly { ps, .. } => {
-                let b = ps.triangulate().bounds();
-                (b.min, b.max, 3)
-            }
-            Geom::Solid(m) => {
-                let b = m.bounds();
-                (b.min, b.max, 3)
-            }
-            Geom::Planar(p) => {
-                let (lo, hi) = p.bounds();
-                (lo.extend(0.0), hi.extend(0.0), 2)
-            }
-        };
-        let current = max - min;
-        let mut scale = DVec3::ONE;
-        for i in 0..dims {
-            if size[i] > 0.0 && current[i] > 0.0 {
-                scale[i] = size[i] / current[i];
-            }
+/// `m` without its last row, which `multmatrix()` can set but which has no
+/// effect on the geometry.
+fn affine(m: DMat4) -> DMat4 {
+    DMat4::from(DAffine3::from_mat4(m))
+}
+
+/// Scale factors that `resize()` applies to `g`.
+fn resize_scale(g: &Geom, size: DVec3, auto: [bool; 3]) -> DVec3 {
+    let (min, max, dims) = match g {
+        Geom::Empty => return DVec3::ONE,
+        Geom::Poly { ps, .. } => {
+            let b = ps.triangulate().bounds();
+            (b.min, b.max, 3)
         }
-        // Auto axes take the largest of the explicit factors.
-        let explicit = (0..dims)
-            .filter(|&i| size[i] > 0.0 && current[i] > 0.0)
-            .map(|i| scale[i])
-            .fold(f64::NAN, f64::max);
-        if !explicit.is_nan() {
-            for i in 0..dims {
-                if auto[i] && size[i] <= 0.0 {
-                    scale[i] = explicit;
-                }
-            }
+        Geom::Solid(m) => {
+            let b = m.bounds();
+            (b.min, b.max, 3)
         }
-        g.transform(&DMat4::from_scale(scale))
+        Geom::Planar(p) => {
+            let (lo, hi) = p.bounds();
+            (lo.extend(0.0), hi.extend(0.0), 2)
+        }
+    };
+    let current = max - min;
+    let mut scale = DVec3::ONE;
+    for i in 0..dims {
+        if size[i] > 0.0 && current[i] > 0.0 {
+            scale[i] = size[i] / current[i];
+        }
     }
+    // Auto axes take the largest of the explicit factors.
+    let explicit = (0..dims)
+        .filter(|&i| size[i] > 0.0 && current[i] > 0.0)
+        .map(|i| scale[i])
+        .fold(f64::NAN, f64::max);
+    if !explicit.is_nan() {
+        for i in 0..dims {
+            if auto[i] && size[i] <= 0.0 {
+                scale[i] = explicit;
+            }
+        }
+    }
+    scale
 }
 
 pub fn error_name(err: manifold::Error) -> &'static str {
