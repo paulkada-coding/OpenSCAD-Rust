@@ -34,7 +34,7 @@ selected again, also for the other tools that use it), `tools/push_pull_tests.rs
 
 Tried with the real mouse in the window (Windows, on a box): one edge and three at a corner, the arrow, typed sizes, the limit, chamfer,
 undo. Fixed after that: a dragged radius went back to 1 mm for the next edges; dark dashes near rounded corners, which were needle
-triangles a millionth of a millimeter thin drawn as creases (`Mesh::feature_edges` now looks at the face beyond them). Not tried yet: round edges,
+triangles a millionth of a millimeter thin drawn as creases (`Mesh::feature_edges` now looks at the face beyond them). The rim of a hole was tried on 2026-12-26. Not tried yet:
 "Round all N vertical edges", `porta_carte`.
 
 ## Decisions

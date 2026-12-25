@@ -712,13 +712,17 @@ fn a_handle_takes_the_mouse_from_the_camera() {
     desk.tools.cancel();
 
     // A cancelled drag changes nothing, and does not go on with the camera.
-    desk.frame(Vec::new());
-    desk.press_and_move(&path[..3]);
-    assert!(desk.tools.can_cancel());
-    desk.tools.cancel();
-    desk.frame(vec![egui::Event::PointerMoved(path[3])]);
-    assert_eq!(desk.release(path[3]), ToolEvent::None);
-    assert_eq!(desk.screen(center), origin, "the camera has moved");
+    // The second way is that of Esc.
+    for cancel in [Tools::cancel, Tools::cancel_drag] {
+        desk.frame(Vec::new());
+        desk.press_and_move(&path[..3]);
+        assert!(desk.tools.can_cancel());
+        cancel(&mut desk.tools);
+        assert!(!desk.tools.can_cancel());
+        desk.frame(vec![egui::Event::PointerMoved(path[3])]);
+        assert_eq!(desk.release(path[3]), ToolEvent::None);
+        assert_eq!(desk.screen(center), origin, "the camera has moved");
+    }
 
     // Beside the handles the mouse still turns the view.
     let edge = DVec3::new(10.0, 0.0, 0.0);

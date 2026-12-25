@@ -54,7 +54,7 @@ For D5 and D7, added after the review on top of the delivery:
 
 It compiled as delivered, and every test passed. Added in the review: `a_handle_takes_the_mouse_from_the_camera`, which drives the
 viewport and the handles with a simulated mouse on the GPU (point 2 below). Tried with the real mouse: inserting a cylinder, undo, the
-handles of Move on the screen. Undo with the focus in the code (point 3) and dragging the handles of the other tools are still to be tried.
+handles of Move on the screen. Their drags, and those of the other tools, were tried on 2026-12-26. Undo with the focus in the code (point 3) is still to be tried.
 
 ## Not verified in the milestone session
 

@@ -382,7 +382,13 @@ Principles:
 - 2026-12-25: second try with the mouse, stopped by the user after the drag of Move, whose preview follows the mouse. Fixed: the preview of a change
   let its far sides show through and flickered on the faces it lies on (`LayerKind::Preview`, `Scene::set_preview`: opaque, with depth); in a narrow
   window the text of the model panel was cut (`info_row`, `MODEL_MIN`) and the title of the parameters was under its buttons. 446 tests, all checks
-  clean, suites unchanged. The fixes were checked by tests, not in the window. Still to try: the same list, Move included (release, Esc).
+  clean, suites unchanged. The fixes were checked by tests, not in the window.
+- 2026-12-26: **third try with the mouse: the tools of D4-D7 except Extrude**, on copies: move, rotate, scale, mirror, duplicate, difference, a rectangle drawn
+  on a face and extruded, a circle cut through all, Edit drawing, a fillet on the rim of a hole, push/pull in `porta_carte`. All gave the right code
+  (OpenSCAD makes the same solids from the saved files) and the fixes above look right in the window. Fixed: "+ 0" after a size
+  that does not change yet, and the hint about measuring while a tool uses Shift for something else. Known limit: the preview of an object is made of the
+  part that can be seen in the result, so one that is half inside another looks cut off until the change is applied. Not tried by hand:
+  Esc during a drag (tested automatically), polygons, Extrude (E) on 2D files, "Round all N vertical edges", Intersection.
 
 ## Notes for the next milestones
 

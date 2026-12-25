@@ -669,8 +669,11 @@ pub(super) fn describe_size(
     };
     let difference = || {
         let amount = format_number(change.abs());
+        if amount == "0" {
+            return String::new();
+        }
         let sign = if change < 0.0 { "−" } else { "+" };
-        format!("{sign} {amount}")
+        format!(" {sign} {amount}")
     };
     // `size` alone does not say which number.
     let name = if info.written_as == "size" {
@@ -682,14 +685,14 @@ pub(super) fn describe_size(
     match &info.kind {
         // The number in the call is replaced by one per size.
         ArgumentKind::Variable { name: used, .. } if info.shared => {
-            lines.push(format!("{name} = {used} {}", difference()));
+            lines.push(format!("{name} = {used}{}", difference()));
         }
         ArgumentKind::Literal { value } => lines.push(new(name, *value)),
         ArgumentKind::Missing { default } => {
             lines.push(new(name, default.unwrap_or(value)));
         }
         ArgumentKind::Expression { text } => {
-            lines.push(format!("{name} = {text} {}", difference()));
+            lines.push(format!("{name} = {text}{}", difference()));
         }
         ArgumentKind::Variable {
             name,
@@ -700,7 +703,7 @@ pub(super) fn describe_size(
         } => {
             lines.push(match value {
                 Some(value) => new(name, *value),
-                None => format!("{name} = its formula {}", difference()),
+                None => format!("{name} = its formula{}", difference()),
             });
             match uses.saturating_sub(1) {
                 0 => {}

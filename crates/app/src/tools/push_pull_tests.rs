@@ -338,6 +338,20 @@ fn the_code_is_what_a_person_would_write() {
 }
 
 #[test]
+fn what_happens_to_a_calculated_size() {
+    let before = model("w = 4;\ncube([9, 9, 3 * w]);");
+    let top = before.face(DVec3::new(3.0, 4.0, 12.0), DVec3::Z);
+    let said = |distance: f64| {
+        before.with_target(&[top], |target| {
+            PushPull::by(distance).description(target).remove(0)
+        })
+    };
+    assert_eq!(said(0.0), "Z size = 3 * w");
+    assert_eq!(said(2.0), "Z size = 3 * w + 2");
+    assert_eq!(said(-2.0), "Z size = 3 * w − 2");
+}
+
+#[test]
 fn variables_change_where_they_are_defined() {
     let text = "width = 20; // [10:50]\ncube([width, 5, width]);\n";
     let before = model(text);

@@ -1397,7 +1397,8 @@ impl ViewerApp {
             if doc.solid.is_some() {
                 ui.add_space(12.0);
                 ui.separator();
-                let most = self.tools.most_elements();
+                // With a tool, Shift chooses what the tool works on.
+                let most = if self.tools.is_active() { 1 } else { 2 };
                 if self.elements.panel_ui(ui, doc.selection.as_ref(), most) {
                     event = SelectionEvent::Clear;
                 }

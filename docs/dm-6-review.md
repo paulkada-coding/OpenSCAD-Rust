@@ -3,7 +3,7 @@
 Branch `claude/peaceful-volhard-fa0a9d`, from `main` after D7. Brief: `docs/direct-modeling.md`, D6.
 The three parts were written without compiling, then compiled and tested at the user's request. Only an unused import and one
 clippy lint had to be fixed. Verified: 441 tests, clippy (also wasm32), text 239/239, params 17/17, geometry 121 cases (45 exact,
-76 equivalent, 0 failed). **Not yet tried in the window.** Read again and merged by the main session, which
+76 equivalent, 0 failed). **Tried in the window on 2026-12-26** (rectangle, circle, cut through all, Edit drawing); polygons, sloping faces and 2D files not yet. Read again and merged by the main session, which
 only changed the sign of the diameter (Ø is in the font of the app, ⌀ is not).
 
 ## Part 1 — Draw and extrude: the Sketch tool (key K)
