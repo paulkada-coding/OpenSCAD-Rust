@@ -4,6 +4,20 @@
 //! original source string using token byte ranges from [`crate::Parse`],
 //! leaving all surrounding whitespace, indentation, line endings, and
 //! Customizer comments untouched.
+//!
+//! The other functions change statements and arguments. They take the text and
+//! the byte range of a statement as recorded by the evaluator (from its first
+//! modifier character to its `;` or closing brace) and return a list of
+//! [`TextEdit`]s: lists can be joined, applied in one step by [`apply_edits`],
+//! which checks the result, and used to find the statement again with
+//! [`map_range`].
+
+mod argument;
+mod statement;
+mod text;
+
+#[cfg(test)]
+mod edit_tests;
 
 use std::fmt;
 
@@ -12,7 +26,15 @@ use rowan::TextRange;
 use crate::SyntaxKind::{self, *};
 use crate::{SyntaxElement, SyntaxError, SyntaxNode, parse};
 
-/// Error returned when an assignment literal cannot be rewritten safely.
+pub use argument::{ArgumentInfo, ArgumentKind, Slot, change_argument, find_argument};
+pub use statement::{
+    Axis, BooleanOp, Pattern, Transform, add_module, combine_statements, duplicate_statement,
+    insert_at_end, insert_statement_after, remove_statement, repeat_statement, transform_statement,
+    unwrap_statement, wrap_in_boolean,
+};
+pub use text::{TextEdit, apply_edits, format_number, map_range};
+
+/// Why code cannot be edited safely.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditError {
     /// The input file contains syntax errors, so surgical editing is refused.
@@ -21,6 +43,21 @@ pub enum EditError {
     AssignmentNotFound { name: String },
     /// The replacement text is not a valid single OpenSCAD expression.
     InvalidReplacementLiteral { name: String, literal: String },
+    /// The range is not that of a statement this edit applies to.
+    NotAStatement,
+    /// The statements to combine are not all directly in the same block.
+    NotInOneBlock,
+    /// The code to insert does not parse, or is not what was expected.
+    InvalidSnippet { code: String },
+    /// A number to write is infinite or not a number.
+    NotFinite,
+    /// Two edits change the same text.
+    OverlappingEdits,
+    /// The edited text does not parse: it must not be used.
+    ResultHasSyntaxErrors(Vec<SyntaxError>),
+    /// The edit would not do what was asked, or would lose something. The
+    /// message completes "cannot edit: ".
+    Refused(String),
 }
 
 impl fmt::Display for EditError {
@@ -39,6 +76,19 @@ impl fmt::Display for EditError {
             Self::InvalidReplacementLiteral { name, literal } => {
                 write!(f, "invalid replacement literal for '{name}': {literal:?}")
             }
+            Self::NotAStatement => write!(f, "the selected code is not a statement"),
+            Self::NotInOneBlock => {
+                write!(f, "the statements are not all in the same block of code")
+            }
+            Self::InvalidSnippet { code } => write!(f, "invalid code to insert: {code:?}"),
+            Self::NotFinite => write!(f, "the value is not a finite number"),
+            Self::OverlappingEdits => write!(f, "two changes affect the same code"),
+            Self::ResultHasSyntaxErrors(errors) => write!(
+                f,
+                "the change would leave {} syntax error(s) in the file",
+                errors.len()
+            ),
+            Self::Refused(reason) => write!(f, "cannot edit: {reason}"),
         }
     }
 }
