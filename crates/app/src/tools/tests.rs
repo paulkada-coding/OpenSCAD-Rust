@@ -100,6 +100,7 @@ fn run_on(
         object,
         second,
         elements: None,
+        code: None,
     };
     assert_eq!(tool.availability(&target), Ok(()));
     let change = tool.edit(&target, &before.text).expect("edit");
@@ -157,7 +158,7 @@ fn check(before: &str, code: &str, tool: &dyn Tool) -> Outcome {
 }
 
 /// Ways to write an object inside something else.
-const PARENTS: [&str; 7] = [
+pub(super) const PARENTS: [&str; 7] = [
     "@",
     "rotate([0, 0, 90]) @",
     "translate([5, 6, 7]) rotate([30, 40, 50]) { @ }",
@@ -167,7 +168,7 @@ const PARENTS: [&str; 7] = [
     "module part() { @ } rotate([0, 90, 0]) part();",
 ];
 /// Parents that change the shape of what is inside.
-const STRETCHING: [&str; 2] = [
+pub(super) const STRETCHING: [&str; 2] = [
     "scale([1, 2, 3]) rotate([0, 0, 30]) @",
     "rotate([10, 20, 30]) scale([2, 1, 1]) { @ }",
 ];
@@ -219,6 +220,7 @@ fn inside_something_stretched() {
                 object: &object,
                 second: &NOTHING,
                 elements: None,
+                code: None,
             };
             let rotate = Rotate::by(Axes::World, 2, 25.0);
             assert_eq!(rotate.edit(&target, &before), Err(STRETCHED.to_owned()));
@@ -388,6 +390,7 @@ fn combining_keeps_the_order_of_the_selection() {
         object: &sphere,
         second: &NOTHING,
         elements: None,
+        code: None,
     };
     assert!(difference.edit(&target, &before.text).is_err());
 }
@@ -449,6 +452,7 @@ fn dragging_moves_in_steps() {
         object: &object,
         second: &NOTHING,
         elements: None,
+        code: None,
     };
     let drag = |amount: f64, fine: bool, started: bool| Drag {
         started,

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Context as _;
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use eframe::egui_wgpu;
+use geometry::glam::{DMat4, DVec3};
 use geometry::{Aabb, Mesh};
 use mesh_io::StlFormat;
 use mesher::{RenderOutput, Shape};
@@ -87,6 +88,8 @@ struct Followed {
     edits: Vec<TextEdit>,
     /// The statement to select, in the changed text.
     statement: Option<TextRange>,
+    /// The selected face continues on that statement, this far.
+    moved: Option<DVec3>,
     /// What was done, for the status bar.
     done: String,
 }
@@ -528,8 +531,14 @@ impl ViewerApp {
             let carry = |s: &Selection, statement: Option<TextRange>| {
                 provenance.carry_over(s, older, &doc.path, &edits, statement)
             };
-            let continuation =
-                |instance: u32| provenance.continuation(older, instance, &doc.path, &edits);
+            // The face that was pulled may now be on a new object.
+            let beside = followed.as_ref().and_then(|f| {
+                let new = provenance.select_statement(&doc.path, f.statement?)?;
+                Some((new.instance, DMat4::from_translation(f.moved?)))
+            });
+            let continuation = |instance: u32| {
+                beside.or_else(|| provenance.continuation(older, instance, &doc.path, &edits))
+            };
             self.elements.model_updated(continuation);
             if followed.is_none() {
                 doc.selection = old.as_ref().and_then(|s| carry(s, None));
@@ -833,6 +842,7 @@ impl ViewerApp {
             revision,
             edits: change.edits.clone(),
             statement,
+            moved: change.follow.moved(),
             done: change.done.clone(),
         });
         self.tools.applied(change, statement, revision);
