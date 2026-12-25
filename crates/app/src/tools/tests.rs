@@ -18,13 +18,14 @@ use crate::history::History;
 
 const FILE: &str = "model.scad";
 
-struct Rendered {
-    text: String,
-    model: Option<Mesh>,
-    provenance: Option<Provenance>,
+pub(super) struct Rendered {
+    pub text: String,
+    /// The solid, or the filled 2D drawing.
+    pub model: Option<Mesh>,
+    pub provenance: Option<Provenance>,
 }
 
-fn render(text: &str) -> Rendered {
+pub(super) fn render(text: &str) -> Rendered {
     let mut evaluator = Evaluator::new(EvalOptions::default());
     let (nodes, error) = evaluator.run(Path::new(FILE), text);
     assert!(error.is_none(), "{text}");
@@ -33,14 +34,14 @@ fn render(text: &str) -> Rendered {
     Rendered {
         text: text.to_owned(),
         model: match output.shape {
-            Shape::Solid(mesh) => Some(mesh),
-            _ => None,
+            Shape::Solid(mesh) | Shape::Planar { fill: mesh, .. } => Some(mesh),
+            Shape::Empty => None,
         },
         provenance,
     }
 }
 
-fn range_of(text: &str, code: &str) -> TextRange {
+pub(super) fn range_of(text: &str, code: &str) -> TextRange {
     let start = text.find(code).expect("code in the text");
     TextRange::new(
         u32::try_from(start).expect("offset").into(),
@@ -49,7 +50,7 @@ fn range_of(text: &str, code: &str) -> TextRange {
 }
 
 impl Rendered {
-    fn object_at(&self, range: TextRange) -> Result<Object, String> {
+    pub fn object_at(&self, range: TextRange) -> Result<Object, String> {
         let provenance = self.provenance.as_ref().expect("provenance");
         let selection = provenance
             .select_statement(Path::new(FILE), range)
@@ -58,7 +59,7 @@ impl Rendered {
         Object::new(Path::new(FILE), &self.text, model, provenance, &selection)
     }
 
-    fn object(&self, code: &str) -> Result<Object, String> {
+    pub fn object(&self, code: &str) -> Result<Object, String> {
         self.object_at(range_of(&self.text, code))
     }
 
@@ -125,7 +126,7 @@ fn run(before: &str, code: &str, tool: &dyn Tool) -> Outcome {
 }
 
 /// Same points and same volume, however the faces are divided in triangles.
-fn assert_same(found: &Mesh, expected: &Mesh, what: &str) {
+pub(super) fn assert_same(found: &Mesh, expected: &Mesh, what: &str) {
     const NEAR: f64 = 1e-4;
     let near = |a: &Mesh, b: &Mesh| {
         a.vertices
@@ -227,6 +228,37 @@ fn inside_something_stretched() {
             assert!(rotate.handles(&target).is_empty());
             assert_eq!(rotate.preview(&target), None);
         }
+    }
+}
+
+#[test]
+fn drawings_move_in_their_plane() {
+    let before = "difference() {\n  square(20);\n  translate([5, 5]) circle(d = 4);\n}\n";
+    let hole = "translate([5, 5]) circle(d = 4);";
+    let step = Move::by(Axes::World, [3.0, 2.0, 0.0]);
+    assert_eq!(
+        run(before, hole, &step).after.text,
+        before.replace("[5, 5]", "[8, 7]")
+    );
+    check("square([1, 2]);", "square([1, 2]);", &step);
+    let turn = Rotate::by(Axes::World, 2, 30.0);
+    check("square([1, 2]);", "square([1, 2]);", &turn);
+
+    let rendered = render(before);
+    let object = rendered.object(hole);
+    let target = Target {
+        object: &object,
+        second: &NOTHING,
+        elements: None,
+        code: None,
+    };
+    let out: [&dyn Tool; 3] = [
+        &Move::by(Axes::World, [0.0, 0.0, 1.0]),
+        &Rotate::by(Axes::World, 0, 30.0),
+        &Duplicate::at([0.0, 0.0, 5.0]),
+    ];
+    for tool in out {
+        assert_eq!(tool.edit(&target, before), Err(OUT_OF_PLANE.to_owned()));
     }
 }
 
@@ -458,6 +490,7 @@ fn dragging_moves_in_steps() {
         started,
         amount,
         grip: 10.0,
+        moved: DVec3::ZERO,
         fine,
     };
     let mut tool = Move::default();
@@ -518,7 +551,7 @@ struct Desk {
 impl Desk {
     /// `None` without a usable GPU. The Move tool is in use on the first
     /// object of the code.
-    fn new(code: &str) -> Option<Self> {
+    fn new(code: &str, tool: &str) -> Option<Self> {
         use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions};
         let gpu = pollster::block_on(async {
             let instance =
@@ -563,7 +596,7 @@ impl Desk {
             rendered,
             selection,
         };
-        let index = desk.tools.tools.iter().position(|t| t.label() == "Move");
+        let index = desk.tools.tools.iter().position(|t| t.label() == tool);
         let view = Ok(view(&desk.rendered, &desk.selection));
         desk.tools.update(&view);
         assert_eq!(
@@ -590,7 +623,8 @@ impl Desk {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
-                    viewport.ui(ui, gpu);
+                    let mut response = viewport.ui(ui, gpu);
+                    tools.draw_ui(ui, viewport, &mut response, &view);
                     let event = tools.handles_ui(ui, viewport, &view);
                     if event != ToolEvent::None {
                         result = event;
@@ -646,7 +680,7 @@ fn view<'a>(rendered: &'a Rendered, selection: &'a Selection) -> View<'a> {
 
 #[test]
 fn a_handle_takes_the_mouse_from_the_camera() {
-    let Some(mut desk) = Desk::new("cube(10);") else {
+    let Some(mut desk) = Desk::new("cube(10);", "Move") else {
         return;
     };
     let center = DVec3::splat(5.0);
@@ -694,4 +728,52 @@ fn a_handle_takes_the_mouse_from_the_camera() {
     desk.press_and_move(&[corner, corner + egui::vec2(30.0, 0.0), end]);
     assert_eq!(desk.release(end), ToolEvent::None);
     assert!(desk.screen(edge).distance(before) > 10.0);
+}
+
+#[test]
+fn drawing_takes_the_mouse_from_the_camera() {
+    let Some(mut desk) = Desk::new("cube(10);", "Sketch") else {
+        return;
+    };
+    let index = desk.tools.active.expect("tool");
+    let mouse = |desk: &Desk| desk.tools.tools[index].mouse();
+    assert_eq!(mouse(&desk), Mouse::Select);
+    // Beside the cube: the ground, which is then seen from above.
+    let corner = egui::pos2(20.0, 580.0);
+    desk.press_and_move(&[corner]);
+    assert_eq!(desk.release(corner), ToolEvent::None);
+    assert_eq!(mouse(&desk), Mouse::Draw);
+    let origin = desk.screen(DVec3::ZERO);
+    let up = desk.screen(DVec3::Y);
+    assert!((up.x - origin.x).abs() < 0.5 && up.y < origin.y);
+    desk.frame(Vec::new());
+
+    // A rectangle, from a corner to the opposite one with the button down.
+    let (from, to) = (egui::pos2(300.0, 200.0), egui::pos2(500.0, 400.0));
+    desk.press_and_move(&[from, egui::pos2(400.0, 300.0), to]);
+    assert_eq!(desk.screen(DVec3::ZERO), origin, "the camera has moved");
+    assert_eq!(desk.release(to), ToolEvent::None);
+    assert_eq!(mouse(&desk), Mouse::Look);
+    desk.frame(Vec::new());
+
+    // Its arrow gives the height.
+    let cached = desk.tools.cached.as_ref().expect("objects");
+    let arrow = desk.tools.tools[index].handles(&cached.target(None))[0];
+    assert_eq!(arrow.axis, DVec3::Z);
+    let at = |desk: &Desk, height: f64| desk.screen(arrow.origin + DVec3::Z * height);
+    let grip = (0..4000)
+        .map(|i| f64::from(i) * 0.01)
+        .find(|z| at(&desk, *z).distance(at(&desk, 0.0)) >= 50.0)
+        .expect("a point on the arrow");
+    let path: Vec<_> = [0.0, 1.0, 3.0, 4.0]
+        .iter()
+        .map(|z| at(&desk, grip + z))
+        .collect();
+    desk.press_and_move(&path);
+    let ToolEvent::Apply { change, .. } = desk.release(path[3]) else {
+        panic!("nothing was done");
+    };
+    let text = apply_edits(&desk.rendered.text, &change.edits).expect("apply");
+    assert!(text.starts_with("cube(10);\n"), "{text}");
+    assert!(text.contains("linear_extrude(4) square(["), "{text}");
 }

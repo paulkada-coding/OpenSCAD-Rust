@@ -107,7 +107,7 @@ Principles:
 5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
-8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools), D5 (push/pull), D7 (fillets and chamfers)
+8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools), D5 (push/pull), D6 (2D shapes and extrusion), D7 (fillets and chamfers)
 
 ## Status
 
@@ -371,6 +371,11 @@ Principles:
   extrusions, with helper modules in plain OpenSCAD added to the user's file. Volumes checked against exact formulas, and 59 generated files
   against OpenSCAD (all exact or equivalent; three are geometry cases now, 121 in all). Not yet tried by hand (`docs/dm-7-review.md`).
 
+- 2026-12-25: **direct modelling D6 (2D shapes and extrusion)** on branch `claude/peaceful-volhard-fa0a9d`: Sketch (K) draws on a face or the
+  ground and extrudes or cuts; 2D results are traced to their code (`mesher/src/flat.rs`), so they can be selected, and Extrude (E) makes them
+  solid; Edit drawing (G) changes squares, circles and polygon points, also inside extrusions (`RenderOutput::drawings`). Verified: 441 tests,
+  clippy (also wasm32), text 239/239, params 17/17, geometry 45 exact, 76 equivalent, 0 failed. Not yet tried by hand (`docs/dm-6-review.md`).
+
 ## Notes for the next milestones
 
 - `SourceCache` uses `Rc<RefCell>` and is not `Send`: in the app evaluation runs in a dedicated
@@ -380,7 +385,7 @@ Principles:
 - `text()` is already meshed by the mesher through `scad-font` (vertices identical to OpenSCAD).
 - `RenderOutput::triangle_sources` + `sources` + `source_paths` give the provenance of every
   triangle; the app turns them into `selection::Provenance` in the worker (where the source texts
-  live). Planar (2D) results are not traced yet, so they cannot be picked.
+  live). Planar (2D) results are traced too, approximately where united shapes overlap.
 - The workspace also builds and tests on Linux (cloud sessions): `apt-get install
   mesa-vulkan-drivers` gives a software Vulkan adapter (lavapipe) for the GPU tests, and the app
   runs under `Xvfb` (needs `libxkbcommon-x11-0`; `xdotool` drives it).

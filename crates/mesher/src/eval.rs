@@ -7,11 +7,12 @@ use std::sync::atomic::Ordering;
 
 use geometry::csg::{Node, NodeKind, OffsetKind, SourceRef};
 use geometry::glam::{DAffine3, DMat4, DVec2, DVec3};
-use geometry::instance::{Instance, InstanceShape, Occurrence};
+use geometry::instance::{Drawing, DrawingShape, Instance, InstanceShape, Occurrence};
 use manifold::clipper::Join;
 use manifold::{FillRule, Manifold, OpType};
 
 use crate::extrude::{self, LinearParams, RotateParams};
+use crate::flat::Piece;
 use crate::fragments::{cos_degrees, fragments};
 use crate::planar::{self, Planar};
 use crate::polyset::PolySet;
@@ -93,6 +94,12 @@ pub struct Evaluator<'a> {
     occurrence: Option<u32>,
     /// Every object evaluated so far, one per copy.
     pub instances: Vec<Instance>,
+    /// The 2D objects among them, those that make up the 2D result so far.
+    pub pieces: Vec<Piece>,
+    /// Every `square()`, `circle()` and `polygon()` evaluated so far.
+    pub drawings: Vec<Drawing>,
+    /// Inside an extrusion: 2D objects are only a part of it.
+    swept: bool,
     /// Kernel original ID -> index into `instances`.
     pub original_instances: HashMap<u32, u32>,
     /// World transform of the node being evaluated.
@@ -133,6 +140,9 @@ impl<'a> Evaluator<'a> {
             occurrences: Vec::new(),
             occurrence: None,
             instances: Vec::new(),
+            pieces: Vec::new(),
+            drawings: Vec::new(),
+            swept: false,
             original_instances: HashMap::new(),
             world: DMat4::IDENTITY,
             placement: DMat4::IDENTITY,
@@ -236,6 +246,37 @@ impl<'a> Evaluator<'a> {
             resized: false,
         });
         Some(id)
+    }
+
+    /// Records a 2D object made by the code at `source`. It takes the place of
+    /// the pieces from `first` on, which it was made from.
+    fn piece(&mut self, g: Geom, source: Option<SourceRef>, first: usize) -> Geom {
+        if self.swept {
+            return g;
+        }
+        self.pieces.truncate(first);
+        if let Geom::Planar(region) = &g
+            && let Some(instance) = self.instance_id(source, InstanceShape::Other)
+        {
+            self.pieces.push(Piece {
+                instance,
+                region: region.clone(),
+            });
+        }
+        g
+    }
+
+    /// Records a 2D shape with its numbers, and the object it makes.
+    fn drawing(&mut self, g: Geom, source: Option<SourceRef>, shape: DrawingShape) -> Geom {
+        if let Some(occurrence) = self.occurrence {
+            self.drawings.push(Drawing {
+                occurrence,
+                placement: self.placement,
+                shape,
+                resized: false,
+            });
+        }
+        self.piece(g, source, self.pieces.len())
     }
 
     /// Tags a kernel solid computed for `node` from its children as an
@@ -375,16 +416,21 @@ impl<'a> Evaluator<'a> {
                 g.transform(m)
             }
             NodeKind::Hull => {
+                let first = self.pieces.len();
                 let children = self.eval_children(&node.children)?;
-                self.hull(children, src)
+                let g = self.hull(children, src);
+                self.piece(g, src, first)
             }
             NodeKind::Minkowski { .. } => {
+                let first = self.pieces.len();
                 let children = self.eval_children(&node.children)?;
-                self.minkowski(children, src)?
+                let g = self.minkowski(children, src)?;
+                self.piece(g, src, first)
             }
             NodeKind::Resize { size, auto, .. } => {
                 let first = self.instances.len();
                 let first_occurrence = self.occurrences.len();
+                let first_drawing = self.drawings.len();
                 let saved = std::mem::replace(&mut self.placement, DMat4::IDENTITY);
                 let children = self.eval_children(&node.children);
                 self.placement = saved;
@@ -395,46 +441,60 @@ impl<'a> Evaluator<'a> {
                     instance.placement = saved * m * instance.placement;
                     instance.resized |= resized;
                 }
+                for drawing in &mut self.drawings[first_drawing..] {
+                    drawing.placement = saved * m * drawing.placement;
+                    drawing.resized |= resized;
+                }
                 for occurrence in &mut self.occurrences[first_occurrence..] {
                     occurrence.placement = saved * m * occurrence.placement;
                 }
                 g.transform(&m)
             }
-            NodeKind::Fill => match self.planar_children(node)? {
-                Some(p) => planar_geom(p.without_holes()),
-                None => Geom::Empty,
-            },
-            NodeKind::Offset { kind, tessellation } => match self.planar_children(node)? {
-                Some(p) => {
-                    let out = match kind {
-                        OffsetKind::Radius(r) => {
-                            if *r == 0.0 {
-                                p
-                            } else {
-                                let n = fragments(r.abs(), tessellation);
-                                let tol = r.abs() * (1.0 - cos_degrees(180.0 / f64::from(n)));
-                                planar::offset(&p, *r, Join::Round, tol)
+            NodeKind::Fill => {
+                let first = self.pieces.len();
+                let g = match self.planar_children(node)? {
+                    Some(p) => planar_geom(p.without_holes()),
+                    None => Geom::Empty,
+                };
+                self.piece(g, src, first)
+            }
+            NodeKind::Offset { kind, tessellation } => {
+                let first = self.pieces.len();
+                let g = match self.planar_children(node)? {
+                    Some(p) => {
+                        let out = match kind {
+                            OffsetKind::Radius(r) => {
+                                if *r == 0.0 {
+                                    p
+                                } else {
+                                    let n = fragments(r.abs(), tessellation);
+                                    let tol = r.abs() * (1.0 - cos_degrees(180.0 / f64::from(n)));
+                                    planar::offset(&p, *r, Join::Round, tol)
+                                }
                             }
-                        }
-                        OffsetKind::Delta { delta, chamfer } => {
-                            let join = if *chamfer { Join::Square } else { Join::Miter };
-                            planar::offset(&p, *delta, join, 0.0)
-                        }
-                    };
-                    planar_geom(out)
-                }
-                None => Geom::Empty,
-            },
+                            OffsetKind::Delta { delta, chamfer } => {
+                                let join = if *chamfer { Join::Square } else { Join::Miter };
+                                planar::offset(&p, *delta, join, 0.0)
+                            }
+                        };
+                        planar_geom(out)
+                    }
+                    None => Geom::Empty,
+                };
+                self.piece(g, src, first)
+            }
             NodeKind::Projection { cut, .. } => {
+                let first = self.pieces.len();
                 let children = self.eval_children(&node.children)?;
                 let g = self.union_dim(children, src, Some(3));
-                match self.kernel_solid(g) {
+                let g = match self.kernel_solid(g) {
                     Some(m) => {
                         let cs = if *cut { m.slice(0.0) } else { m.project() };
                         planar_geom(Planar::from_contours(&cs.to_polygons(), FillRule::Positive))
                     }
                     None => Geom::Empty,
-                }
+                };
+                self.piece(g, src, first)
             }
             NodeKind::LinearExtrude {
                 height,
@@ -446,7 +506,7 @@ impl<'a> Evaluator<'a> {
                 scale,
                 tessellation,
                 ..
-            } => match self.planar_children(node)? {
+            } => match self.swept_children(node)? {
                 Some(p) => {
                     let params = LinearParams {
                         height: *height,
@@ -474,7 +534,7 @@ impl<'a> Evaluator<'a> {
                 start,
                 tessellation,
                 ..
-            } => match self.planar_children(node)? {
+            } => match self.swept_children(node)? {
                 Some(p) => {
                     let params = RotateParams {
                         angle: *angle,
@@ -538,16 +598,33 @@ impl<'a> Evaluator<'a> {
                 self.poly(Some(r.polyset), src, InstanceShape::Other)
             }
             NodeKind::Square { size, center } => {
-                primitives::square(*size, *center).map_or(Geom::Empty, Geom::Planar)
+                let g = primitives::square(*size, *center).map_or(Geom::Empty, Geom::Planar);
+                let shape = DrawingShape::Square {
+                    size: *size,
+                    center: *center,
+                };
+                self.drawing(g, src, shape)
             }
             NodeKind::Circle { r, tessellation } => {
-                primitives::circle(*r, tessellation).map_or(Geom::Empty, Geom::Planar)
+                let g = primitives::circle(*r, tessellation).map_or(Geom::Empty, Geom::Planar);
+                self.drawing(g, src, DrawingShape::Circle { r: *r })
             }
             NodeKind::Polygon { points, paths, .. } => {
-                planar_geom(primitives::polygon(points, paths.as_deref()))
+                let g = planar_geom(primitives::polygon(points, paths.as_deref()));
+                let shape = DrawingShape::Polygon {
+                    points: points.clone(),
+                    paths: paths.clone(),
+                };
+                self.drawing(g, src, shape)
             }
-            NodeKind::Text { .. } => crate::text::text(self, node),
-            NodeKind::Import { .. } => crate::import::import(self, node),
+            NodeKind::Text { .. } => {
+                let g = crate::text::text(self, node);
+                self.piece(g, src, self.pieces.len())
+            }
+            NodeKind::Import { .. } => {
+                let g = crate::import::import(self, node);
+                self.piece(g, src, self.pieces.len())
+            }
             NodeKind::Surface { .. } => crate::import::surface(self, node),
             NodeKind::Other { name, .. } => {
                 self.warn(format!("{name}() is not supported yet, ignored"), src);
@@ -610,6 +687,14 @@ impl<'a> Evaluator<'a> {
         }
         self.child_sources = sources;
         Ok(out)
+    }
+
+    /// The 2D children of an extrusion.
+    fn swept_children(&mut self, node: &Node) -> Result<Option<Planar>> {
+        let saved = std::mem::replace(&mut self.swept, true);
+        let children = self.planar_children(node);
+        self.swept = saved;
+        children
     }
 
     /// 2D union of the children of a 2D operation (3D children are ignored

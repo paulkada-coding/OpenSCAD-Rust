@@ -14,8 +14,8 @@ use eframe::egui;
 use geometry::Mesh;
 use geometry::csg::SourceRef;
 use geometry::glam::DMat4;
-use geometry::instance::{Instance, Occurrence};
-use mesher::RenderOutput;
+use geometry::instance::{Drawing, Instance, Occurrence};
+use mesher::{RenderOutput, Shape};
 use scad_eval::Evaluator;
 use scad_syntax::TextRange;
 use scad_syntax::edit::{TextEdit, map_range};
@@ -104,6 +104,9 @@ pub struct Provenance {
     triangle_instances: Vec<u32>,
     instances: Vec<Instance>,
     occurrences: Vec<Occurrence>,
+    drawings: Vec<Drawing>,
+    /// The model is a 2D drawing.
+    flat: bool,
     /// Chain of sources of each entry, outermost first.
     chains: Vec<Vec<SourceRef>>,
     locations: HashMap<SourceRef, SourceLocation>,
@@ -112,8 +115,8 @@ pub struct Provenance {
 impl Provenance {
     /// Takes the provenance out of a render (the app needs it nowhere
     /// else) and resolves every source while the evaluator, which owns the
-    /// source texts, is still alive. `None` when nothing is traced (2D
-    /// results).
+    /// source texts, is still alive. `None` when nothing is traced (no
+    /// geometry).
     pub fn take(output: &mut RenderOutput, evaluator: &Evaluator) -> Option<Self> {
         if output.triangle_sources.is_empty() {
             return None;
@@ -122,9 +125,15 @@ impl Provenance {
         let triangle_instances = std::mem::take(&mut output.triangle_instances);
         let instances = std::mem::take(&mut output.instances);
         let occurrences = std::mem::take(&mut output.occurrences);
+        let drawings = std::mem::take(&mut output.drawings);
+        let flat = matches!(output.shape, Shape::Planar { .. });
         let chains = std::mem::take(&mut output.source_paths);
         let mut locations = HashMap::new();
-        for &source in chains.iter().flatten() {
+        // The code of the 2D shapes inside extrusions is in no chain.
+        let drawn = drawings
+            .iter()
+            .filter_map(|d| Some(occurrences.get(d.occurrence as usize)?.source));
+        for source in chains.iter().flatten().copied().chain(drawn) {
             if locations.contains_key(&source) {
                 continue;
             }
@@ -156,9 +165,45 @@ impl Provenance {
             triangle_instances,
             instances,
             occurrences,
+            drawings,
+            flat,
             chains,
             locations,
         })
+    }
+
+    /// Whether the model is a 2D drawing, not a solid.
+    pub fn is_flat(&self) -> bool {
+        self.flat
+    }
+
+    /// The 2D shapes evaluated, also those inside extrusions.
+    pub fn drawings(&self) -> &[Drawing] {
+        &self.drawings
+    }
+
+    /// The statements of the file at `path` that make the model, each one
+    /// once, in the order they are written.
+    pub fn top_statements(&self, path: &Path) -> Vec<SourceRef> {
+        let mut found: Vec<SourceRef> = self
+            .instances
+            .iter()
+            .filter_map(|i| self.chains.get(i.source as usize)?.first().copied())
+            .filter(|source| self.is_in(*source, path))
+            .collect();
+        found.sort_by_key(|source| source.start);
+        found.dedup();
+        found
+    }
+
+    /// The statement at the top level of the program that the first object made
+    /// by `range` of the file at `path` is part of.
+    pub fn top_of(&self, path: &Path, range: TextRange) -> Option<SourceRef> {
+        let place = Place {
+            path: path.to_path_buf(),
+            range,
+        };
+        self.chains[self.best_chain(&[], &place)?].first().copied()
     }
 
     /// A number per triangle of the model, equal for triangles of the same
@@ -355,6 +400,24 @@ impl Provenance {
             found = Some(index as u32);
         }
         found
+    }
+
+    /// Whether an evaluation of a statement is under another, or is that one.
+    pub fn is_under(&self, occurrence: u32, other: u32) -> bool {
+        let mut index = Some(occurrence);
+        while let Some(i) = index {
+            // A statement is evaluated after those around it.
+            if i <= other {
+                return i == other;
+            }
+            index = self.occurrences.get(i as usize).and_then(|o| o.parent);
+        }
+        false
+    }
+
+    /// The code of something that was evaluated.
+    pub fn location(&self, source: SourceRef) -> Option<&SourceLocation> {
+        self.locations.get(&source)
     }
 
     /// Whether a source that made something is in the file at `path`.

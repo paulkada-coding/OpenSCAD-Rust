@@ -11,7 +11,13 @@
 
 mod combine;
 mod delete;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod duplicate;
+mod extrude;
+#[cfg(test)]
+mod extrude_tests;
 mod fillet;
 mod gizmo;
 mod insert;
@@ -25,6 +31,7 @@ mod push_pull;
 mod push_pull_tests;
 mod rotate;
 mod scale;
+mod sketch;
 #[cfg(test)]
 mod tests;
 
@@ -34,13 +41,14 @@ use eframe::egui::{self, Color32, DragValue, Key, Modifiers, Stroke};
 use geometry::Mesh;
 use geometry::csg::SourceRef;
 use geometry::glam::{DMat4, DVec3};
+use geometry::pick::PickRay;
 use render::wgpu;
 use scad_syntax::TextRange;
 use scad_syntax::edit::{
     TextEdit, Transform, last_statement, map_range, statement_after, statement_around,
     transform_statement,
 };
-use viewer::Viewport;
+use viewer::{Viewport, ViewportResponse};
 
 use crate::elements::{PickMode, Picked};
 use crate::selection::{Provenance, Selection};
@@ -51,6 +59,9 @@ use object::{Axes, Frame, Object};
 fn all() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(insert::Insert::default()),
+        Box::new(sketch::Sketch::default()),
+        Box::new(extrude::Extrude::default()),
+        Box::new(drawing::EditDrawing::default()),
         Box::new(move_tool::Move::default()),
         Box::new(rotate::Rotate::default()),
         Box::new(scale::Scale::default()),
@@ -82,10 +93,22 @@ struct Code<'a> {
     /// The open file.
     path: &'a Path,
     text: &'a str,
+    model: &'a Mesh,
     provenance: &'a Provenance,
 }
 
+const FLAT: &str = "The model is a 2D drawing: extrude it first.";
+
 impl<'a> Target<'a> {
+    /// The error is for the tools that work on solids only, when the model is a
+    /// 2D drawing: OpenSCAD does not mix the two.
+    fn solid(&self) -> Result<(), String> {
+        match &self.code {
+            Some(code) if code.provenance.is_flat() => Err(FLAT.into()),
+            _ => Ok(()),
+        }
+    }
+
     fn object(&self) -> Result<&'a Object, String> {
         self.object.as_ref().map_err(Clone::clone)
     }
@@ -160,6 +183,36 @@ impl Follow {
     }
 }
 
+/// What the mouse does over the 3D view while a tool is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mouse {
+    /// Clicks select what the tool works on.
+    Select,
+    /// Clicks and drags of the left button give points to the tool.
+    Draw,
+    /// Clicks do nothing.
+    Look,
+}
+
+/// The mouse over the 3D view, for the tools that need more than handles.
+struct Pointer<'a> {
+    hover: Option<PickRay>,
+    click: Option<PickRay>,
+    /// Ctrl is held down: smaller steps.
+    fine: bool,
+    model: Option<&'a Mesh>,
+}
+
+/// A point of view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Look {
+    /// From the point looked at towards the viewer.
+    from: DVec3,
+    at: DVec3,
+    /// What must fill the view around the point; `None` keeps the distance.
+    radius: Option<f64>,
+}
+
 trait Tool {
     /// Name on the toolbar.
     fn label(&self) -> &'static str;
@@ -217,6 +270,32 @@ trait Tool {
         None
     }
 
+    fn mouse(&self) -> Mouse {
+        Mouse::Select
+    }
+
+    /// Follows the mouse over the 3D view, on every frame.
+    fn pointer(&mut self, _pointer: &Pointer<'_>, _target: &Target<'_>) {}
+
+    /// Paints over the 3D view, under the handles.
+    fn paint(&self, _painter: &egui::Painter, _viewport: &Viewport) {}
+
+    /// The point of view to change to, once.
+    fn take_look(&mut self) -> Option<Look> {
+        None
+    }
+
+    /// Esc: goes one step back in what is being prepared. Returns false when
+    /// there is nothing to go back to.
+    fn back(&mut self) -> bool {
+        false
+    }
+
+    /// The drag of a handle was cancelled, or its change was refused.
+    fn drag_cancelled(&mut self) {
+        self.reset();
+    }
+
     /// The change of `text`, the evaluated code. No edits when there is
     /// nothing to do.
     fn edit(&self, target: &Target<'_>, text: &str) -> Result<Change, String>;
@@ -230,6 +309,7 @@ pub struct View<'a> {
     pub revision: u64,
     /// Changes when the model is replaced.
     pub generation: u64,
+    /// The solid, or the filled 2D drawing.
     pub model: Option<&'a Mesh>,
     pub provenance: Option<&'a Provenance>,
     pub selection: Option<&'a Selection>,
@@ -280,6 +360,7 @@ impl Cached {
                 Some(Code {
                     path: v.path,
                     text: v.text,
+                    model: v.model?,
                     provenance: v.provenance?,
                 })
             }),
@@ -383,6 +464,20 @@ impl Tools {
         }
     }
 
+    /// Puts a handle back where it was before it was dragged.
+    pub fn cancel_drag(&mut self) {
+        self.gizmo.cancel();
+        self.asking = None;
+        if let Some(index) = self.active {
+            self.tools[index].drag_cancelled();
+        }
+    }
+
+    /// Goes one step back in the tool, if it has something to go back to.
+    pub fn back(&mut self) -> bool {
+        self.active.is_some_and(|i| self.tools[i].back())
+    }
+
     /// The highlight of the viewport was replaced, and with it the preview.
     pub fn highlight_replaced(&mut self) {
         self.shown = None;
@@ -410,7 +505,7 @@ impl Tools {
         }
         let object_of = |selection: Option<&Selection>, missing: &str| {
             let (Some(model), Some(provenance)) = (view.model, view.provenance) else {
-                return Err("There is no 3D object to change.".to_owned());
+                return Err("There is no object to change.".to_owned());
             };
             let selection = selection.ok_or(missing)?;
             Object::new(view.path, view.text, model, provenance, selection)
@@ -529,6 +624,46 @@ impl Tools {
         }
     }
 
+    /// Gives the mouse over the viewport to a tool that draws on it, to be
+    /// called between showing the viewport and [`Self::handles_ui`]. What the
+    /// tool takes is removed from `response`.
+    pub fn draw_ui(
+        &mut self,
+        ui: &egui::Ui,
+        viewport: &mut Viewport,
+        response: &mut ViewportResponse,
+        view: &ViewResult<'_>,
+    ) {
+        viewport.set_drawing(false);
+        let usable = view.as_ref().ok().filter(|_| self.asking.is_none());
+        let (Some(index), Some(view), Some(cached)) = (self.active, usable, &self.cached) else {
+            return;
+        };
+        let target = cached.target(Some(view));
+        let tool = &mut self.tools[index];
+        if tool.availability(&target).is_err() {
+            return;
+        }
+        let pointer = Pointer {
+            hover: response.hover,
+            click: response.click,
+            fine: ui.input(|i| i.modifiers.command),
+            model: view.model,
+        };
+        tool.pointer(&pointer, &target);
+        if let Some(look) = tool.take_look() {
+            viewport.look_from(look.from, look.at, look.radius);
+            ui.ctx().request_repaint();
+        }
+        if tool.mouse() != Mouse::Select {
+            response.click = None;
+            response.hover = None;
+        }
+        viewport.set_drawing(tool.mouse() == Mouse::Draw);
+        let painter = ui.painter().with_clip_rect(viewport.rect());
+        tool.paint(&painter, viewport);
+    }
+
     /// The handles over the viewport, to be called right after showing it.
     pub fn handles_ui(
         &mut self,
@@ -561,6 +696,7 @@ impl Tools {
                     started: true,
                     amount: 0.0,
                     grip: 0.0,
+                    moved: DVec3::ZERO,
                     fine: false,
                 };
                 tool.drag(handle, &drag, &target);
@@ -633,7 +769,7 @@ impl Tools {
             Ok(change) if change.edits.is_empty() => return ToolEvent::None,
             Ok(change) => change,
             Err(reason) => {
-                self.cancel();
+                self.cancel_drag();
                 return ToolEvent::Failed(reason);
             }
         };
@@ -720,6 +856,8 @@ fn sharp_edges(mesh: &Mesh) -> Vec<[DVec3; 2]> {
 
 const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
 const NO_PLACE: &str = "The object cannot be moved here.";
+const OUT_OF_PLANE: &str =
+    "A 2D drawing stays on the plane Z = 0. Extrude it to move or turn it in space.";
 const STRETCHED: &str =
     "The object is inside something stretched: it can be turned only around its own axes.";
 
@@ -731,6 +869,9 @@ fn transformed(
     text: &str,
     verb: &str,
 ) -> Result<Change, String> {
+    if object.leaves_plane(frame, transform) {
+        return Err(OUT_OF_PLANE.into());
+    }
     let edits =
         transform_statement(text, frame.statement, transform).map_err(|err| err.to_string())?;
     // A call written before the statement becomes the object.

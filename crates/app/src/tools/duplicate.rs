@@ -8,7 +8,8 @@ use super::gizmo::{Drag, Handle, HandleKind};
 use super::move_tool::{along, dragged};
 use super::object::Object;
 use super::{
-    Change, Follow, NO_PLACE, Preview, Target, Tool, axis_fields, axis_handles, math, millimeters,
+    Change, Follow, NO_PLACE, OUT_OF_PLANE, Preview, Target, Tool, axis_fields, axis_handles, math,
+    millimeters,
 };
 
 #[derive(Default)]
@@ -98,6 +99,9 @@ impl Tool for Duplicate {
     fn edit(&self, target: &Target<'_>, text: &str) -> Result<Change, String> {
         let object = target.object()?;
         let transform = self.transform(object)?;
+        if object.leaves_plane(&object.whole, &transform) {
+            return Err(OUT_OF_PLANE.into());
+        }
         let statement = object.whole.statement;
         let edits = duplicate_statement(text, statement, Some(&transform))
             .map_err(|err| err.to_string())?;

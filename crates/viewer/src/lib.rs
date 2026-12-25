@@ -36,6 +36,10 @@ pub struct Viewport {
     rendered_size: [u32; 2],
     /// Where the viewport was last shown.
     rect: Rect,
+    /// The left button gives points instead of moving the camera.
+    drawing: bool,
+    /// The button is held down since it gave a point.
+    drawn_drag: bool,
     dirty: bool,
 }
 
@@ -47,6 +51,8 @@ impl Viewport {
             texture_id: None,
             rendered_size: [0, 0],
             rect: Rect::ZERO,
+            drawing: false,
+            drawn_drag: false,
             dirty: true,
         }
     }
@@ -141,6 +147,21 @@ impl Viewport {
         self.dirty = true;
     }
 
+    /// Looks at a point from a direction, given from the point towards the
+    /// viewer. With a `radius`, what is that near the point fills the view.
+    pub fn look_from(&mut self, direction: DVec3, target: DVec3, radius: Option<f64>) {
+        let radius = radius.map(|r| r as f32);
+        self.camera
+            .look_from(direction.as_vec3(), target.as_vec3(), radius);
+        self.dirty = true;
+    }
+
+    /// While drawing, the left button does not move the camera: pressing it,
+    /// dragging and releasing it gives two clicks, one at each end.
+    pub fn set_drawing(&mut self, drawing: bool) {
+        self.drawing = drawing;
+    }
+
     pub fn projection(&self) -> Projection {
         self.camera.projection
     }
@@ -168,16 +189,18 @@ impl Viewport {
     ) -> ViewportResponse {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.rect = rect;
+        let drawn = self.follow_drawing(ui, &response);
         self.handle_input(ui, &response, rect);
         let picked = ViewportResponse {
             click: response
                 .clicked_by(PointerButton::Primary)
                 .then(|| response.interact_pointer_pos())
                 .flatten()
+                .or(drawn)
                 .map(|pos| self.ray_at(pos)),
             hover: response
                 .hover_pos()
-                .filter(|_| !response.dragged())
+                .filter(|_| !response.dragged() || self.drawn_drag)
                 .map(|pos| self.ray_at(pos)),
             shift: ui.input(|i| i.modifiers.shift),
         };
@@ -237,6 +260,23 @@ impl Viewport {
         }
     }
 
+    /// The points given by a drag while drawing: where it begins, and then
+    /// where it ends.
+    fn follow_drawing(&mut self, ui: &egui::Ui, response: &egui::Response) -> Option<Pos2> {
+        let (origin, shift) = ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
+        if self.drawing && !shift && response.drag_started_by(PointerButton::Primary) {
+            self.drawn_drag = true;
+            return origin;
+        }
+        if self.drawn_drag && !response.dragged() {
+            self.drawn_drag = false;
+            return response
+                .interact_pointer_pos()
+                .filter(|_| self.drawing && response.drag_stopped());
+        }
+        None
+    }
+
     fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: Rect) {
         let delta = response.drag_delta();
         let shift = ui.input(|i| i.modifiers.shift);
@@ -247,7 +287,7 @@ impl Viewport {
         if panning {
             self.camera.pan(delta.x, delta.y, rect.height());
             self.dirty = true;
-        } else if response.dragged_by(PointerButton::Primary) {
+        } else if response.dragged_by(PointerButton::Primary) && !self.drawn_drag {
             self.camera
                 .orbit(-delta.x * ORBIT_SPEED, delta.y * ORBIT_SPEED);
             self.dirty = true;
@@ -261,7 +301,7 @@ impl Viewport {
             }
         }
 
-        if response.double_clicked() {
+        if response.double_clicked() && !self.drawing {
             self.fit();
         }
     }

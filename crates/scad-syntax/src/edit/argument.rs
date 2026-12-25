@@ -229,6 +229,97 @@ pub fn change_argument(
     }
 }
 
+/// A list of 2D points written in the code: `points = [[0, 0], [10, 0], …]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointList {
+    /// The coordinates that are numbers; `None` for formulas.
+    pub points: Vec<[Option<f64>; 2]>,
+    /// The variable the list is in, and the places of the file that use it.
+    pub variable: Option<(String, usize)>,
+}
+
+/// Reads the points a call gives to a parameter, like `points` of `polygon()`:
+/// in the call, or in the definition of a variable of the file.
+pub fn find_points(source: &str, call: TextRange, name: &str) -> Result<PointList, EditError> {
+    let doc = Document::open(source)?;
+    let (points, variable) = point_nodes(&doc, call, name)?;
+    Ok(PointList {
+        points: points
+            .iter()
+            .map(|point| [0, 1].map(|i| literal_number(&point[i])))
+            .collect(),
+        variable,
+    })
+}
+
+/// Gives points of a list, by their index, new coordinates. Those that are
+/// `None` stay as they are; the others must be numbers in the code.
+pub fn change_points(
+    source: &str,
+    call: TextRange,
+    name: &str,
+    changes: &[(usize, [Option<f64>; 2])],
+) -> Result<Vec<TextEdit>, EditError> {
+    let doc = Document::open(source)?;
+    let (points, _) = point_nodes(&doc, call, name)?;
+    let mut edits = Vec::new();
+    for (index, new) in changes {
+        let Some(point) = points.get(*index) else {
+            return refused(format!("'{name}' has only {} points", points.len()));
+        };
+        for (node, new) in point.iter().zip(new) {
+            let Some(new) = new else {
+                continue;
+            };
+            let range = byte_range(node.text_range());
+            if literal_number(node).is_none() {
+                return refused(format!("{} is not a number", &doc.source[range]));
+            }
+            edits.push(TextEdit::new(range, number(*new)?));
+        }
+    }
+    Ok(edits)
+}
+
+/// The two coordinates of each point of a list.
+type PointNodes = Vec<[SyntaxNode; 2]>;
+
+fn point_nodes(
+    doc: &Document<'_>,
+    call: TextRange,
+    name: &str,
+) -> Result<(PointNodes, Option<(String, usize)>), EditError> {
+    let call = doc.instantiation(call)?;
+    let module = call_name(&call).unwrap_or_default();
+    if module_definition(&doc.root, &module).is_some() {
+        return refused(format!("'{module}' is a module of the file"));
+    }
+    let Some(value) = Args::of(&call).bound(name, builtin_parameters(&module)) else {
+        return refused(format!("'{name}' is not given"));
+    };
+    let mut list = value.clone();
+    let mut found = None;
+    if let Some((variable, binding)) = variable(&value) {
+        found = Some((variable.clone(), uses(&doc.root, &variable, &binding)));
+        list = binding.value.unwrap_or(value);
+    }
+    let elements = |node: &SyntaxNode| -> Option<Vec<SyntaxNode>> {
+        let elements: Vec<SyntaxNode> = node.children().collect();
+        let plain = elements.iter().all(|e| is_expr_node(e.kind()));
+        (node.kind() == VECTOR_EXPR && plain).then_some(elements)
+    };
+    let points = elements(&list).and_then(|points| {
+        points
+            .iter()
+            .map(|point| <[SyntaxNode; 2]>::try_from(elements(point)?).ok())
+            .collect::<Option<PointNodes>>()
+    });
+    match points {
+        Some(points) => Ok((points, found)),
+        None => refused(format!("'{name}' is made by a formula")),
+    }
+}
+
 // ---------------------------------------------------------------- arguments
 
 pub(super) struct Argument {

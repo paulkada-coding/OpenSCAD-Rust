@@ -185,6 +185,25 @@ impl OrbitCamera {
         (self.yaw, self.pitch) = preset.angles();
     }
 
+    /// Looks at a point from a direction, given from the point towards the eye
+    /// (any length). With a `radius`, a ball that large around the point fills
+    /// the view; otherwise the distance stays the same.
+    pub fn look_from(&mut self, direction: Vec3, target: Vec3, radius: Option<f32>) {
+        let d = direction.normalize_or(Vec3::Z);
+        let across = d.x.hypot(d.y);
+        // From above and below, X goes to the right like in the presets.
+        self.yaw = if across < 1e-5 {
+            -FRAC_PI_2
+        } else {
+            d.y.atan2(d.x)
+        };
+        self.pitch = d.z.atan2(across);
+        self.target = target;
+        if let Some(radius) = radius {
+            self.distance = radius.max(1e-3) / (self.fov_y * 0.5).sin() * 1.05;
+        }
+    }
+
     /// Centers the camera on a box so that it fills the view.
     pub fn fit(&mut self, min: Vec3, max: Vec3) {
         let radius = ((max - min).length() * 0.5).max(1e-3);
@@ -245,6 +264,32 @@ mod tests {
         let (origin, _) = cam.ray(Vec2::ZERO, aspect, radius);
         let clip = cam.projection_matrix(aspect, radius) * cam.view() * origin.extend(1.0);
         assert!(clip.z / clip.w <= 1e-4);
+    }
+
+    #[test]
+    fn looks_from_any_direction() {
+        let mut cam = OrbitCamera::default();
+        let target = Vec3::new(1.0, 2.0, 3.0);
+        for direction in [
+            Vec3::X,
+            -Vec3::X,
+            Vec3::Y,
+            -Vec3::Y,
+            Vec3::Z,
+            -Vec3::Z,
+            Vec3::new(1.0, -2.0, 0.5),
+        ] {
+            cam.look_from(direction * 3.0, target, Some(10.0));
+            assert!(cam.forward().dot(direction.normalize()) < -0.9999);
+            assert_eq!(cam.target, target);
+            let distance = cam.distance;
+            cam.look_from(direction, Vec3::ZERO, None);
+            assert_eq!(cam.distance, distance);
+        }
+        cam.look_from(Vec3::Z, target, None);
+        assert!(cam.right().abs_diff_eq(Vec3::X, 1e-5));
+        cam.look_from(-Vec3::Z, target, None);
+        assert!(cam.right().abs_diff_eq(Vec3::X, 1e-5));
     }
 
     #[test]
