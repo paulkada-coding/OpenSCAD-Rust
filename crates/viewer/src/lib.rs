@@ -72,6 +72,12 @@ impl Viewport {
         self.dirty = true;
     }
 
+    /// Shows a shape that is not in the model yet, in place of the selection.
+    pub fn set_preview(&mut self, device: &wgpu::Device, mesh: &Mesh) {
+        self.scene.set_preview(device, mesh);
+        self.dirty = true;
+    }
+
     /// Highlights lines on the model as selected; an empty slice clears them.
     pub fn set_selection_lines(&mut self, device: &wgpu::Device, segments: &[[DVec3; 2]]) {
         self.scene.set_selection_lines(device, segments);

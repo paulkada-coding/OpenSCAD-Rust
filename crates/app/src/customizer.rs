@@ -274,8 +274,15 @@ impl CustomizerState {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> CustomizerEvent {
         let mut event = CustomizerEvent::None;
 
-        ui.horizontal(|ui| {
+        // In a narrow panel the buttons go under the title.
+        let narrow = ui.available_width() < 290.0;
+        if narrow {
             ui.heading("Parameters");
+        }
+        ui.horizontal(|ui| {
+            if !narrow {
+                ui.heading("Parameters");
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let modified = self.has_modifications();
                 if ui
@@ -1047,6 +1054,69 @@ fn clean_step_float(val: f64, decimals: Option<usize>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the texts of a panel of this width are, once it has settled.
+    fn texts(width: f32, mut panel: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Rect)> {
+        let ctx = egui::Context::default();
+        let mut found = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| panel(ui));
+            output.textures_delta.clear();
+            found.clear();
+            for shape in &output.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    found.push((text.galley.text().to_string(), rect));
+                }
+            }
+        }
+        found
+    }
+
+    fn assert_readable(width: f32, texts: &[(String, egui::Rect)]) {
+        assert!(!texts.is_empty());
+        for (i, (text, rect)) in texts.iter().enumerate() {
+            assert!(rect.right() <= width, "{width}: {text:?} is cut at {rect}");
+            for (other, place) in &texts[..i] {
+                let common = rect.intersect(*place);
+                let apart = common.width() <= 0.5 || common.height() <= 0.5;
+                assert!(apart, "{width}: {text:?} is over {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_panels_are_readable() {
+        let path = std::env::temp_dir().join("app-no-such-file.scad");
+        for width in [225.0, 240.0, 290.0, 300.0, 400.0] {
+            let code = "width = 50; // [10:1:100]";
+            let mut state =
+                CustomizerState::load_for_file(&path, code, &PersistedCustomizer::default());
+            let found = texts(width, |ui| {
+                state.ui(ui);
+            });
+            assert!(found.iter().any(|(text, _)| text == "Parameters"));
+            assert_readable(width, &found);
+        }
+        for width in [170.0, 225.0, 400.0] {
+            let found = texts(width, |ui| {
+                egui::Grid::new("info").num_columns(2).show(ui, |ui| {
+                    crate::app::info_row(ui, "Size", "1140.25 × 1130.50 × 1140.75 mm");
+                    crate::app::info_row(ui, "Evaluation", "0 ms");
+                });
+                ui.weak("A sentence that is much longer than the panel is wide, at any width.");
+            });
+            assert_eq!(found.len(), 5);
+            assert_readable(width, &found);
+        }
+    }
 
     #[test]
     fn step_precision_cleans_slider_artefacts() {

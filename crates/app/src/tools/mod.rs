@@ -743,12 +743,12 @@ impl Tools {
         let object = self.cached.as_ref().and_then(|c| c.object.as_ref().ok());
         let restore = match (&wanted, object) {
             (Some(Preview::Object(motions)), Some(object)) => {
-                viewport.set_selection(device, Some(&object.moved(motions)));
+                viewport.set_preview(device, &object.moved(motions));
                 self.boxes = object.moved_boxes(motions);
                 false
             }
             (Some(Preview::Mesh(mesh)), _) => {
-                viewport.set_selection(device, Some(mesh));
+                viewport.set_preview(device, mesh);
                 self.boxes = sharp_edges(mesh);
                 false
             }

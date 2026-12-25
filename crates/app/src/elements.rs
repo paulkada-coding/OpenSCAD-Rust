@@ -16,6 +16,7 @@ use geometry::topology::{EdgeKind, FaceKind, Topology};
 use render::wgpu;
 use viewer::Viewport;
 
+use crate::app::info_row;
 use crate::selection::Selection;
 
 /// How near an edge the pointer must be, in screen points.
@@ -853,9 +854,7 @@ impl Elements {
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     for (name, value) in rows {
-                        ui.label(*name);
-                        ui.label(value);
-                        ui.end_row();
+                        info_row(ui, name, value);
                     }
                 });
         };

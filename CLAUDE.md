@@ -379,6 +379,10 @@ Principles:
   drawn as creases (`Mesh::feature_edges`); a dragged fillet radius was forgotten; the toolbar changed height with the selection mode; the side
   panels left no room to the 3D view in a narrow window (`most_width`). Verified: 444 tests, clippy (also wasm32), web build, text 239/239,
   params 17/17, geometry 45 exact, 76 equivalent, 0 failed. Still to try by hand: the drags of the D4 tools, D6, `porta_carte`, round edges.
+- 2026-12-25: second try with the mouse, stopped by the user after the drag of Move, whose preview follows the mouse. Fixed: the preview of a change
+  let its far sides show through and flickered on the faces it lies on (`LayerKind::Preview`, `Scene::set_preview`: opaque, with depth); in a narrow
+  window the text of the model panel was cut (`info_row`, `MODEL_MIN`) and the title of the parameters was under its buttons. 446 tests, all checks
+  clean, suites unchanged. The fixes were checked by tests, not in the window. Still to try: the same list, Move included (release, Esc).
 
 ## Notes for the next milestones
 

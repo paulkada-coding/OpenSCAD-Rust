@@ -69,6 +69,9 @@ pub enum LayerKind {
     /// Picked triangles, drawn over the model in a color that stands out
     /// from the yellow model, the green back faces and the red `#`.
     Selection,
+    /// What a change will give: like the selection, but a shape of its own,
+    /// which hides what is behind it.
+    Preview,
     /// Triangles under the mouse, drawn over the model and the selection.
     Hover,
 }
@@ -78,7 +81,7 @@ impl LayerKind {
     fn translucent_color(self) -> Option<([f32; 3], f32)> {
         match self {
             Self::Model => None,
-            Self::Selection => Some((SELECTION_COLOR, 1.0)),
+            Self::Selection | Self::Preview => Some((SELECTION_COLOR, 1.0)),
             Self::Hover => Some((HOVER_COLOR, HOVER_OPACITY)),
             // OpenSCAD's highlight color, RGB (255, 81, 81).
             Self::Highlight => Some(([1.0, 81.0 / 255.0, 81.0 / 255.0], 0.5)),
@@ -181,6 +184,7 @@ pub struct Scene {
     background_pipeline: wgpu::RenderPipeline,
     mesh_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
+    preview_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
     thick_pipeline: wgpu::RenderPipeline,
@@ -351,6 +355,17 @@ impl Scene {
             wgpu::CompareFunction::LessEqual,
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
+        let preview_pipeline = pipeline(
+            "preview",
+            &mesh_layout,
+            "vs_preview",
+            "fs_mesh",
+            &mesh_buffers,
+            wgpu::PrimitiveTopology::TriangleList,
+            true,
+            wgpu::CompareFunction::LessEqual,
+            None,
+        );
         let line_layout = [Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<LineVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -404,6 +419,7 @@ impl Scene {
             background_pipeline,
             mesh_pipeline,
             translucent_pipeline,
+            preview_pipeline,
             line_pipeline,
             edge_pipeline,
             thick_pipeline,
@@ -488,6 +504,11 @@ impl Scene {
     /// triangles, so they cover it exactly), or clears the highlight.
     pub fn set_selection(&mut self, device: &wgpu::Device, mesh: Option<&Mesh>) {
         self.selection = self.upload_highlight(device, LayerKind::Selection, mesh);
+    }
+
+    /// Shows a shape that is not in the model yet, in place of the selection.
+    pub fn set_preview(&mut self, device: &wgpu::Device, mesh: &Mesh) {
+        self.selection = self.upload_highlight(device, LayerKind::Preview, Some(mesh));
     }
 
     /// Highlights lines on the model as selected; an empty slice clears them.
@@ -720,7 +741,10 @@ impl Scene {
             // Over the model's own faces (equal depth passes), under the
             // edges so the shape stays readable.
             for layer in self.selection.iter().chain(&self.hover) {
-                pass.set_pipeline(&self.translucent_pipeline);
+                pass.set_pipeline(match layer.kind {
+                    LayerKind::Preview => &self.preview_pipeline,
+                    _ => &self.translucent_pipeline,
+                });
                 pass.set_bind_group(1, &layer.bind_group, &[]);
                 pass.set_vertex_buffer(0, layer.triangles.buffer.slice(..));
                 pass.draw(0..layer.triangles.count, 0..1);

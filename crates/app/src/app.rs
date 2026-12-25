@@ -44,9 +44,10 @@ const CLEAR_SELECTION: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE,
 
 /// How often open files are checked for changes on disk.
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
-/// Smallest widths, in points: of the editor and of the model panel, of the
+/// Smallest widths, in points: of the editor, of the model panel, of the
 /// parameters, and of the 3D view while the panels can still shrink.
-const SIDE_MIN: f32 = 200.0;
+const EDITOR_MIN: f32 = 200.0;
+const MODEL_MIN: f32 = 240.0;
 const PARAMETERS_MIN: f32 = 240.0;
 const VIEW_MIN: f32 = 340.0;
 
@@ -1360,46 +1361,25 @@ impl ViewerApp {
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label("File");
-                ui.label(file_name(&doc.path))
+                info_row(ui, "File", file_name(&doc.path))
                     .on_hover_text(doc.path.display().to_string());
-                ui.end_row();
                 if let Some(stats) = &doc.stats {
                     let size = stats.bounds.size();
-                    ui.label("Type");
-                    ui.label(if doc.is_planar { "2D" } else { "3D" });
-                    ui.end_row();
-                    ui.label("Triangles");
-                    ui.label(stats.triangles.to_string());
-                    ui.end_row();
-                    ui.label("Vertices");
-                    ui.label(stats.vertices.to_string());
-                    ui.end_row();
-                    ui.label("Size");
-                    ui.label(format!("{:.2} × {:.2} × {:.2} mm", size.x, size.y, size.z));
-                    ui.end_row();
-                    ui.label("Min");
-                    ui.label(format_point(stats.bounds.min));
-                    ui.end_row();
-                    ui.label("Max");
-                    ui.label(format_point(stats.bounds.max));
-                    ui.end_row();
+                    info_row(ui, "Type", if doc.is_planar { "2D" } else { "3D" });
+                    info_row(ui, "Triangles", stats.triangles.to_string());
+                    info_row(ui, "Vertices", stats.vertices.to_string());
+                    let size = format!("{:.2} × {:.2} × {:.2} mm", size.x, size.y, size.z);
+                    info_row(ui, "Size", size);
+                    info_row(ui, "Min", format_point(stats.bounds.min));
+                    info_row(ui, "Max", format_point(stats.bounds.max));
                     if let Some(volume) = stats.volume {
-                        ui.label("Volume");
-                        ui.label(format!("{volume:.2} mm³"));
-                        ui.end_row();
+                        info_row(ui, "Volume", format!("{volume:.2} mm³"));
                     }
-                    ui.label("Surface");
-                    ui.label(format!("{:.2} mm²", stats.area));
-                    ui.end_row();
+                    info_row(ui, "Surface", format!("{:.2} mm²", stats.area));
                 }
                 if let Some((eval, mesh)) = doc.timings {
-                    ui.label("Evaluation");
-                    ui.label(format!("{} ms", eval.as_millis()));
-                    ui.end_row();
-                    ui.label("Geometry");
-                    ui.label(format!("{} ms", mesh.as_millis()));
-                    ui.end_row();
+                    info_row(ui, "Evaluation", format!("{} ms", eval.as_millis()));
+                    info_row(ui, "Geometry", format!("{} ms", mesh.as_millis()));
                 }
             });
 
@@ -1727,6 +1707,19 @@ impl ViewerApp {
     }
 }
 
+/// A name and a value in a grid of two columns. A long value goes on another
+/// line instead of making the panel wider than it is.
+pub fn info_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.label(name);
+    let response = ui.add(egui::Label::new(value).wrap());
+    ui.end_row();
+    response
+}
+
 /// The width a side panel can have, so that the 3D view and the panels that
 /// come after it (`others` at least) still have room in a narrow window.
 fn most_width(ui: &egui::Ui, min: f32, others: f32) -> f32 {
@@ -1853,17 +1846,17 @@ impl eframe::App for ViewerApp {
         let has_parameters = self.show_customizer && self.customizer.is_some();
         let after_model = if has_parameters { PARAMETERS_MIN } else { 0.0 };
         if self.show_editor && has_editor {
-            let most = most_width(ui, SIDE_MIN, SIDE_MIN + after_model);
+            let most = most_width(ui, EDITOR_MIN, MODEL_MIN + after_model);
             egui::Panel::left("editor")
                 .resizable(true)
                 .default_size(480.0)
-                .size_range(SIDE_MIN..=most)
+                .size_range(EDITOR_MIN..=most)
                 .show(ui, |ui| self.editor_panel(ui));
         }
-        let most = most_width(ui, SIDE_MIN, after_model);
+        let most = most_width(ui, MODEL_MIN, after_model);
         egui::Panel::left("model")
             .default_size(260.0)
-            .size_range(SIDE_MIN..=most)
+            .size_range(MODEL_MIN..=most)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])

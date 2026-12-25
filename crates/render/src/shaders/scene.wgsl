@@ -67,13 +67,26 @@ struct MeshOut {
     @location(2) color: vec4<f32>,
 };
 
-@vertex
-fn vs_mesh(v: MeshIn) -> MeshOut {
+fn mesh_vertex(v: MeshIn) -> MeshOut {
     var out: MeshOut;
     out.clip = u.view_proj * vec4<f32>(v.position, 1.0);
     out.world = v.position;
     out.normal = v.normal;
     out.color = v.color;
+    return out;
+}
+
+@vertex
+fn vs_mesh(v: MeshIn) -> MeshOut {
+    return mesh_vertex(v);
+}
+
+// A little nearer than it is (but behind the edges), to win over the faces of
+// the model it lies on.
+@vertex
+fn vs_preview(v: MeshIn) -> MeshOut {
+    var out = mesh_vertex(v);
+    out.clip.z -= 1e-5 * out.clip.w;
     return out;
 }
 
