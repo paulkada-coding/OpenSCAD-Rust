@@ -370,11 +370,15 @@ Principles:
   completed with tests and fixed here. `tools/fillet/`: straight and round edges, outer and inner, spherical box corners, `offset()` for
   extrusions, with helper modules in plain OpenSCAD added to the user's file. Volumes checked against exact formulas, and 59 generated files
   against OpenSCAD (all exact or equivalent; three are geometry cases now, 121 in all). Not yet tried by hand (`docs/dm-7-review.md`).
-
 - 2026-12-25: **direct modelling D6 (2D shapes and extrusion)** on branch `claude/peaceful-volhard-fa0a9d`: Sketch (K) draws on a face or the
   ground and extrudes or cuts; 2D results are traced to their code (`mesher/src/flat.rs`), so they can be selected, and Extrude (E) makes them
   solid; Edit drawing (G) changes squares, circles and polygon points, also inside extrusions (`RenderOutput::drawings`). Verified: 441 tests,
   clippy (also wasm32), text 239/239, params 17/17, geometry 45 exact, 76 equivalent, 0 failed. Not yet tried by hand (`docs/dm-6-review.md`).
+- 2026-12-25: **D6 read again and merged; first try of D4, D5 and D7 with the real mouse**, on a box in the window: push/pull, fillets, chamfer,
+  inserting a cylinder, undo work. Fixed: Shift+click missed Shift when it was let go with the button (`viewer::shift_at_click`); needle triangles
+  drawn as creases (`Mesh::feature_edges`); a dragged fillet radius was forgotten; the toolbar changed height with the selection mode; the side
+  panels left no room to the 3D view in a narrow window (`most_width`). Verified: 444 tests, clippy (also wasm32), web build, text 239/239,
+  params 17/17, geometry 45 exact, 76 equivalent, 0 failed. Still to try by hand: the drags of the D4 tools, D6, `porta_carte`, round edges.
 
 ## Notes for the next milestones
 

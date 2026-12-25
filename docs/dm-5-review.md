@@ -7,7 +7,8 @@ Written without compiling (user's rule), then reviewed, compiled and tested by t
 
 It compiled as delivered. Two tests failed for a fault of the tests: their ray went exactly along the line between two triangles and
 missed both. With the point moved, every side of the 14 shapes in 9 parents, and of the same shapes as holes, ends exactly where it was
-dragged. The arrow, the panel and the preview have not been tried by hand in the window yet.
+dragged. Tried with the real mouse in the window on a box: dragging both ways, the preview, a typed
+distance, the side at the origin, undo and redo. Not tried yet: `porta_carte` (sizes in variables) and "Add a new piece instead".
 
 ## What was done
 

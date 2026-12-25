@@ -32,7 +32,10 @@ selected again, also for the other tools that use it), `tools/push_pull_tests.rs
 - Fixed: the number of copies counted different objects made by a loop in the same place; on a short inner edge between
   leaning walls, a radius below the limit shown could give no fillet at all.
 
-The arrow, the panel and the preview have not been tried by hand in the window yet.
+Tried with the real mouse in the window (Windows, on a box): one edge and three at a corner, the arrow, typed sizes, the limit, chamfer,
+undo. Fixed after that: a dragged radius went back to 1 mm for the next edges; dark dashes near rounded corners, which were needle
+triangles a millionth of a millimeter thin drawn as creases (`Mesh::feature_edges` now looks at the face beyond them). Not tried yet: round edges,
+"Round all N vertical edges", `porta_carte`.
 
 ## Decisions
 
