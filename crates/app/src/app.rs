@@ -17,11 +17,12 @@ use render::{LayerKind, LayerMesh, Projection, ViewPreset};
 
 use crate::customizer::{self, CustomizerEvent, CustomizerState, PersistedCustomizer};
 use crate::editor::{self, Editor, EditorEvent};
+use crate::elements::{Click, Elements, PickMode};
 use crate::selection::{self, Provenance, Selection, SelectionEvent};
 use crate::settings::{self, FrameRate, PanelSide, Settings};
 use crate::update::{self, InstallMode, UpdateEvent, UpdateManager, UpdatePersistence};
 use crate::worker::{ConsoleLine, JobResult, LineKind, Worker, modified_time};
-use viewer::{PickRay, Viewport};
+use viewer::{PickRay, Viewport, ViewportResponse};
 
 const OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
 const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
@@ -45,7 +46,7 @@ enum ExportFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DocumentKind {
     Scad,
-    /// A mesh file (STL, 3MF): geometry only, no code.
+    /// A mesh file (STL, OFF, 3MF): geometry only, no code.
     Mesh,
 }
 
@@ -144,6 +145,8 @@ enum AfterUnsaved {
 pub struct ViewerApp {
     render_state: egui_wgpu::RenderState,
     viewport: Viewport,
+    /// Face and edge selection (the Code mode uses `Document::selection`).
+    elements: Elements,
     worker: Worker,
     document: Option<Document>,
     customizer: Option<CustomizerState>,
@@ -184,6 +187,7 @@ impl ViewerApp {
 
         let mut app = Self {
             viewport: Viewport::new(&render_state.device),
+            elements: Elements::default(),
             render_state,
             worker: Worker::spawn(cc.egui_ctx.clone()),
             document: None,
@@ -251,6 +255,7 @@ impl ViewerApp {
         ));
         self.document = Some(Document::new(path, DocumentKind::Scad, Some(editor)));
         self.viewport.clear(&self.render_state.device);
+        self.elements.model_changed();
         self.evaluate();
     }
 
@@ -457,10 +462,13 @@ impl ViewerApp {
         };
         doc.provenance = result.provenance.filter(|_| doc.solid.is_some());
         // Keep the selection while the code it points to is unchanged
-        // (e.g. a new Customizer value).
+        // (e.g. a new Customizer value). Selected faces and edges are not
+        // kept, nor is their code.
+        let code_mode = self.elements.mode() == PickMode::Code;
         doc.selection = doc
             .selection
             .take()
+            .filter(|_| code_mode)
             .zip(doc.provenance.as_ref())
             .and_then(|(old, provenance)| provenance.carry_over(&old));
         let frame = !doc.framed;
@@ -482,9 +490,60 @@ impl ViewerApp {
             .is_some_and(|d| d.kind == DocumentKind::Mesh);
         self.viewport
             .set_layers(&self.render_state.device, layers, fit);
+        self.elements.model_changed();
     }
 
     // ---------------------------------------------------------- selection
+
+    /// Handles the mouse over the 3D view, according to the selection mode.
+    fn handle_viewport(&mut self, response: ViewportResponse, ctx: &egui::Context) {
+        if self.elements.mode() == PickMode::Code {
+            if let Some(ray) = response.click {
+                self.pick(ray);
+            }
+            return;
+        }
+        if let Some(doc) = &self.document {
+            let labels = doc.provenance.as_ref().map(Provenance::triangle_labels);
+            self.elements.prepare(doc.solid.as_ref(), labels, ctx);
+        }
+        self.elements.hover(response.hover);
+        if let Some(ray) = response.click {
+            self.pick_element(ray, response.shift);
+        }
+        let device = &self.render_state.device;
+        if self.elements.show_highlights(&mut self.viewport, device) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Selects the clicked face or edge, and shows its code.
+    fn pick_element(&mut self, ray: PickRay, extend: bool) {
+        let click = self.elements.click(&ray, extend);
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        match click {
+            Click::NotReady | Click::Unchanged => {}
+            Click::Cleared => {
+                doc.selection = None;
+                self.update_highlight(false);
+            }
+            Click::Selected { triangle } => {
+                doc.selection = doc.provenance.as_ref().and_then(|p| p.select(triangle));
+                self.update_highlight(true);
+            }
+        }
+    }
+
+    fn set_pick_mode(&mut self, mode: PickMode) {
+        let device = &self.render_state.device;
+        self.elements.set_mode(mode, &mut self.viewport, device);
+        if let Some(doc) = &mut self.document {
+            doc.selection = None;
+        }
+        self.update_highlight(false);
+    }
 
     /// Selects the code that produced the clicked triangle; a click beside
     /// the model clears the selection.
@@ -506,7 +565,7 @@ impl ViewerApp {
             (Some(provenance), _) => provenance.select(hit.triangle),
             (None, DocumentKind::Mesh) => {
                 self.status = Status::Info(
-                    "Mesh files (STL, 3MF) do not record the code of the model".into(),
+                    "Mesh files (STL, OFF, 3MF) do not record the code of the model".into(),
                 );
                 return;
             }
@@ -540,15 +599,18 @@ impl ViewerApp {
             }
             SelectionEvent::Clear => {
                 doc.selection = None;
+                self.elements.clear_selection();
                 self.update_highlight(false);
             }
         }
     }
 
-    /// Sends the triangles of the selected code to the viewport, and shows
-    /// the code in the editor (with `reveal`, also moving the cursor there).
+    /// Sends the triangles of the selected code to the viewport (in the Code
+    /// mode), and shows the code in the editor (with `reveal`, also moving
+    /// the cursor there).
     fn update_highlight(&mut self, reveal: bool) {
         let device = &self.render_state.device;
+        let code_mode = self.elements.mode() == PickMode::Code;
         let Some(doc) = &mut self.document else {
             self.viewport.set_selection(device, None);
             return;
@@ -561,7 +623,10 @@ impl ViewerApp {
             }
             _ => None,
         };
-        self.viewport.set_selection(device, highlight.as_ref());
+        // In the other modes the blue is for the selected faces and edges.
+        if code_mode {
+            self.viewport.set_selection(device, highlight.as_ref());
+        }
 
         // The code is shown in the editor when it is in the edited file and
         // the text has not changed since it was evaluated.
@@ -628,9 +693,13 @@ impl ViewerApp {
     fn open_dialog(&mut self, ctx: &egui::Context) {
         let picked = rfd::FileDialog::new()
             .set_title("Open model")
-            .add_filter("Models (OpenSCAD, STL, 3MF)", &["scad", "stl", "3mf"])
+            .add_filter(
+                "Models (OpenSCAD, STL, OFF, 3MF)",
+                &["scad", "stl", "off", "3mf"],
+            )
             .add_filter("OpenSCAD", &["scad"])
             .add_filter("STL", &["stl"])
+            .add_filter("OFF", &["off"])
             .add_filter("3MF", &["3mf"])
             .pick_file();
         if let Some(path) = picked {
@@ -736,9 +805,13 @@ impl ViewerApp {
         let has_selection = self
             .document
             .as_ref()
-            .is_some_and(|d| d.selection.is_some());
+            .is_some_and(|d| d.selection.is_some())
+            || self.elements.has_selection();
         if !typing && has_selection && ctx.input_mut(|i| i.consume_shortcut(&CLEAR_SELECTION)) {
             self.handle_selection_event(SelectionEvent::Clear);
+        }
+        if !typing && let Some(mode) = self.elements.take_mode_key(ctx) {
+            self.set_pick_mode(mode);
         }
     }
 
@@ -1002,7 +1075,15 @@ impl ViewerApp {
             });
 
         let mut event = SelectionEvent::None;
-        if doc.kind == DocumentKind::Scad && doc.solid.is_some() {
+        if self.elements.mode() != PickMode::Code {
+            if doc.solid.is_some() {
+                ui.add_space(12.0);
+                ui.separator();
+                if self.elements.panel_ui(ui, doc.selection.as_ref()) {
+                    event = SelectionEvent::Clear;
+                }
+            }
+        } else if doc.kind == DocumentKind::Scad && doc.solid.is_some() {
             ui.add_space(12.0);
             ui.separator();
             event = selection::selection_ui(ui, doc.selection.as_ref());
@@ -1077,6 +1158,10 @@ impl ViewerApp {
     /// The cursor moved in the editor: select the code under it on the
     /// model, like a click on the model selects its code.
     fn select_at_cursor(&mut self, offset: usize) {
+        // The panel shows the code of the selected face or edge instead.
+        if self.elements.mode() != PickMode::Code {
+            return;
+        }
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -1443,14 +1528,17 @@ impl eframe::App for ViewerApp {
                 .show(ui, |ui| self.customizer_panel(ui));
         }
 
+        egui::Panel::top("pick_mode").show(ui, |ui| {
+            if let Some(mode) = self.elements.mode_ui(ui) {
+                self.set_pick_mode(mode);
+            }
+        });
         let render_state = self.render_state.clone();
-        let pick = egui::CentralPanel::default()
+        let response = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.viewport.ui(ui, &render_state))
             .inner;
-        if let Some(ray) = pick {
-            self.pick(ray);
-        }
+        self.handle_viewport(response, &ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1476,16 +1564,18 @@ fn has_extension(path: &Path, ext: &str) -> bool {
 }
 
 /// Mesh files the app opens (geometry only).
-const MESH_EXTENSIONS: &[&str] = &["stl", "3mf"];
+const MESH_EXTENSIONS: &[&str] = &["stl", "off", "3mf"];
 
 fn is_mesh_file(path: &Path) -> bool {
     MESH_EXTENSIONS.iter().any(|e| has_extension(path, e))
 }
 
-/// Reads an STL or a 3MF file (3MF in millimeters, whatever its unit).
+/// Reads an STL, OFF or 3MF file (3MF in millimeters, whatever its unit).
 fn read_mesh_file(path: &Path) -> Result<Mesh, String> {
     if has_extension(path, "3mf") {
         mesh_io::read_3mf_file(path).map_err(|e| e.to_string())
+    } else if has_extension(path, "off") {
+        mesh_io::read_off_file(path).map_err(|e| e.to_string())
     } else {
         mesh_io::read_stl_file(path).map_err(|e| e.to_string())
     }
