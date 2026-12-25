@@ -106,7 +106,7 @@ Principles:
 5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
-8. [ ] **Direct modelling**
+8. [ ] **Direct modelling** — planned in seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`
 
 ## Status
 
@@ -344,6 +344,9 @@ Principles:
     examples were judged from their metrics, not one by one). `vnf__089` is a deliberately invalid solid.
   - Not triaged: the 58 `nurbs` failures (new in the BOSL2 clone), present with both kernels.
   - Version bumped to **0.3.0**.
+- 2026-12-24: **v0.3.0 released** (`openscad-triangulator` merged into `main`, tag `v0.3.0`). The GitHub Actions were
+  then moved to their Node.js 24 versions; those used only by the release workflow run for the first time at the next release.
+- 2026-12-25: the user chose direct modelling before the AI panel. Roadmap and briefs in `docs/direct-modeling.md`.
 
 ## Notes for the next milestones
 

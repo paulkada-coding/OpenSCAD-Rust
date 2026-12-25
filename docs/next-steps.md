@@ -451,7 +451,8 @@ not push, do not create tags or releases, do not merge: Claude reviews and merge
 - Postponed. The foundations are ready: lossless CST for surgical code edits, headless
   PNG rendering (`render::render_image`) as the model's "eyes", triangle→source
   provenance. They require product decisions from the user before starting.
-- Direct modeling ideas discussed with the user on 2026-11-06 (to start after milestone 6).
+- Direct modeling: roadmap and briefs in `docs/direct-modeling.md` (2026-12-25), from the ideas discussed
+  with the user on 2026-11-06.
   Rule: every button writes readable OpenSCAD code through the CST; the `.scad` file stays the
   project. Proposed order:
   1. wrap the selected code: move/rotate/scale/mirror (with handles in the viewport),
