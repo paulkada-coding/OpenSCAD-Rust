@@ -442,5 +442,11 @@ fn dragging_and_cancelling() {
         assert_eq!(tool.size, 20.0);
         tool.reset();
         assert_eq!(tool.size, 1.0);
+        // The radius of a drag that was applied stays, for the next edges.
+        tool.drag(0, &drag(0.0, false, true), target);
+        tool.drag(0, &drag(4.0, false, false), target);
+        tool.applied();
+        tool.reset();
+        assert_eq!(tool.size, 5.0);
     });
 }

@@ -804,9 +804,6 @@ impl Elements {
                 ui.selectable_value(&mut mode, choice, choice.label())
                     .on_hover_text(choice.hint());
             }
-            if self.mode != PickMode::Code {
-                ui.weak("Shift+click a second one to measure between them");
-            }
         });
         (mode != self.mode).then_some(mode)
     }
@@ -823,9 +820,9 @@ impl Elements {
     }
 
     /// The "Selection" section of the model panel in the Face and Edge modes;
-    /// `code` is the code that made the last selected element. Returns
-    /// whether the selection must be cleared.
-    pub fn panel_ui(&self, ui: &mut egui::Ui, code: Option<&Selection>) -> bool {
+    /// `code` is the code that made the last selected element, `most` how many
+    /// can be selected. Returns whether the selection must be cleared.
+    pub fn panel_ui(&self, ui: &mut egui::Ui, code: Option<&Selection>, most: usize) -> bool {
         let mut clear = false;
         ui.horizontal(|ui| {
             ui.strong("Selection");
@@ -882,6 +879,8 @@ impl Elements {
             ui.add_space(6.0);
             ui.strong("Between them");
             grid(ui, 2, &between(first.datum, second.datum));
+        } else if self.measures.len() == 1 && most > 1 {
+            ui.weak("Shift+click a second one to measure between them.");
         }
 
         if let Some(code) = code {

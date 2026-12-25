@@ -443,3 +443,14 @@ fn the_tools_go_back() {
     assert!(tools.is_active());
     assert!(!tools.back());
 }
+
+#[test]
+fn the_font_has_the_sign_of_the_diameter() {
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |_| {})
+        .textures_delta
+        .clear();
+    let font = egui::FontId::proportional(13.0);
+    // Others can come from the fonts of the system, this one always works.
+    assert!(ctx.fonts_mut(|f| f.has_glyph(&font, 'Ø')));
+}

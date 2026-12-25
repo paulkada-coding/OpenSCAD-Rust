@@ -80,7 +80,7 @@ pub fn paint(
                     label(painter, screen(DVec2::new(b.x, middle.y)), &height);
                 }
                 Outline::Circle { center, diameter } => {
-                    let text = format!("⌀ {}", format_number(round(diameter)));
+                    let text = format!("Ø {}", format_number(round(diameter)));
                     label(painter, screen(center), &text);
                 }
                 Outline::Polygon(_) => {}

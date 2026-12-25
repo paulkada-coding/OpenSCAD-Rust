@@ -5,7 +5,7 @@
 //! the same widget runs in the desktop app (`eframe` native) and in a web
 //! page (`eframe` on WebAssembly, see the `web-viewer` crate).
 
-use egui::{PointerButton, Pos2, Rect, Sense, pos2, vec2};
+use egui::{Event, PointerButton, Pos2, Rect, Sense, pos2, vec2};
 use egui_wgpu::wgpu;
 use geometry::Mesh;
 use geometry::glam::DVec3;
@@ -25,7 +25,7 @@ pub struct ViewportResponse {
     /// The pointer is over the viewport and not moving the camera: the ray
     /// under it, given on every frame.
     pub hover: Option<PickRay>,
-    /// Shift is held down.
+    /// Shift is held down, or was at the click.
     pub shift: bool,
 }
 
@@ -202,7 +202,7 @@ impl Viewport {
                 .hover_pos()
                 .filter(|_| !response.dragged() || self.drawn_drag)
                 .map(|pos| self.ray_at(pos)),
-            shift: ui.input(|i| i.modifiers.shift),
+            shift: ui.input(|i| shift_at_click(&i.events).unwrap_or(i.modifiers.shift)),
         };
 
         let ppp = ui.ctx().pixels_per_point();
@@ -304,5 +304,45 @@ impl Viewport {
         if response.double_clicked() && !self.drawing {
             self.fit();
         }
+    }
+}
+
+/// Whether Shift was held down when the left button was pressed or released:
+/// by the end of the frame, a quick hand has already let it go.
+fn shift_at_click(events: &[Event]) -> Option<bool> {
+    let clicks = events.iter().filter_map(|event| match event {
+        Event::PointerButton {
+            button: PointerButton::Primary,
+            modifiers,
+            ..
+        } => Some(modifiers.shift),
+        _ => None,
+    });
+    clicks.reduce(|a, b| a || b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Modifiers;
+
+    #[test]
+    fn shift_counts_at_the_click() {
+        let button = |pressed: bool, modifiers: Modifiers| Event::PointerButton {
+            pos: Pos2::ZERO,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let click = |modifiers| [button(true, modifiers), button(false, modifiers)];
+        assert_eq!(shift_at_click(&[]), None);
+        assert_eq!(shift_at_click(&click(Modifiers::NONE)), Some(false));
+        assert_eq!(shift_at_click(&click(Modifiers::SHIFT)), Some(true));
+        // Let go together with the button.
+        let quick = [
+            button(true, Modifiers::SHIFT),
+            button(false, Modifiers::NONE),
+        ];
+        assert_eq!(shift_at_click(&quick), Some(true));
     }
 }

@@ -296,6 +296,9 @@ trait Tool {
         self.reset();
     }
 
+    /// The change was made: what a drag has set is no longer to be undone.
+    fn applied(&mut self) {}
+
     /// The change of `text`, the evaluated code. No edits when there is
     /// nothing to do.
     fn edit(&self, target: &Target<'_>, text: &str) -> Result<Change, String>;
@@ -832,6 +835,9 @@ impl Tools {
         self.confirmed = followed
             .filter(|_| change.copies > 1)
             .map(|statement| (statement, revision));
+        if let Some(index) = self.active {
+            self.tools[index].applied();
+        }
         if self.active.is_some_and(|i| self.tools[i].ends_when_done()) {
             self.leave();
         }

@@ -121,6 +121,10 @@ impl Tool for Fillet {
         }
     }
 
+    fn applied(&mut self) {
+        self.before = None;
+    }
+
     fn panel(&mut self, ui: &mut egui::Ui, target: &Target<'_>) -> bool {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.shape, Shape::Fillet, "Fillet")

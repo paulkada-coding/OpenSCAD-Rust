@@ -44,6 +44,11 @@ const CLEAR_SELECTION: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE,
 
 /// How often open files are checked for changes on disk.
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
+/// Smallest widths, in points: of the editor and of the model panel, of the
+/// parameters, and of the 3D view while the panels can still shrink.
+const SIDE_MIN: f32 = 200.0;
+const PARAMETERS_MIN: f32 = 240.0;
+const VIEW_MIN: f32 = 340.0;
 
 /// What File → Export writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1412,7 +1417,8 @@ impl ViewerApp {
             if doc.solid.is_some() {
                 ui.add_space(12.0);
                 ui.separator();
-                if self.elements.panel_ui(ui, doc.selection.as_ref()) {
+                let most = self.tools.most_elements();
+                if self.elements.panel_ui(ui, doc.selection.as_ref(), most) {
                     event = SelectionEvent::Clear;
                 }
             }
@@ -1721,6 +1727,12 @@ impl ViewerApp {
     }
 }
 
+/// The width a side panel can have, so that the 3D view and the panels that
+/// come after it (`others` at least) still have room in a narrow window.
+fn most_width(ui: &egui::Ui, min: f32, others: f32) -> f32 {
+    (ui.available_width() - VIEW_MIN - others).max(min)
+}
+
 /// `color()` per triangle (from [`RenderOutput::triangle_colors`]) for the
 /// viewport: uncolored triangles, and invalid colors (-1, from an unparsable
 /// name), get a negative opacity, i.e. the default color; the renderer clamps
@@ -1838,21 +1850,27 @@ impl eframe::App for ViewerApp {
                 .show(ui, |ui| self.console_panel(ui));
         }
         let has_editor = self.document.as_ref().is_some_and(|d| d.editor.is_some());
+        let has_parameters = self.show_customizer && self.customizer.is_some();
+        let after_model = if has_parameters { PARAMETERS_MIN } else { 0.0 };
         if self.show_editor && has_editor {
+            let most = most_width(ui, SIDE_MIN, SIDE_MIN + after_model);
             egui::Panel::left("editor")
                 .resizable(true)
                 .default_size(480.0)
-                .min_size(200.0)
+                .size_range(SIDE_MIN..=most)
                 .show(ui, |ui| self.editor_panel(ui));
         }
+        let most = most_width(ui, SIDE_MIN, after_model);
         egui::Panel::left("model")
             .default_size(260.0)
+            .size_range(SIDE_MIN..=most)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| self.model_panel(ui));
             });
-        if self.show_customizer && self.customizer.is_some() {
+        if has_parameters {
+            let most = most_width(ui, PARAMETERS_MIN, 0.0);
             let panel = match self.settings.customizer_side {
                 PanelSide::Right => egui::Panel::right("parameters"),
                 PanelSide::Left => egui::Panel::left("parameters"),
@@ -1860,7 +1878,7 @@ impl eframe::App for ViewerApp {
             panel
                 .resizable(true)
                 .default_size(320.0)
-                .min_size(240.0)
+                .size_range(PARAMETERS_MIN..=most)
                 .show(ui, |ui| self.customizer_panel(ui));
         }
 

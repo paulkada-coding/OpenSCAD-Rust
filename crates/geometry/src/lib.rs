@@ -217,28 +217,97 @@ impl Mesh {
 
     /// Edges worth drawing as outlines: creases sharper than `min_angle_deg`,
     /// plus open (one face) and non-manifold (3+ faces) edges.
+    ///
+    /// Where two surfaces nearly coincide, boolean operations leave needles:
+    /// triangles as thin as the rounding errors, which look in any direction.
+    /// They are not creases: what counts is the face on their other side.
     pub fn feature_edges(&self, min_angle_deg: f64) -> Vec<[u32; 2]> {
         let mut faces_by_edge: HashMap<[u32; 2], Vec<usize>> = HashMap::new();
         for (face, tri) in self.triangles.iter().enumerate() {
-            for k in 0..3 {
-                let (a, b) = (tri[k], tri[(k + 1) % 3]);
-                faces_by_edge
-                    .entry([a.min(b), a.max(b)])
-                    .or_default()
-                    .push(face);
+            for edge in edges_of(tri) {
+                faces_by_edge.entry(edge).or_default().push(face);
             }
         }
+        let thin = NEEDLE * self.bounds().size().length();
+        let normals: Vec<Option<DVec3>> = (0..self.triangles.len())
+            .map(|face| {
+                let [a, b, c] = self.triangle(face);
+                let (u, v) = (b - a, c - a);
+                let longest = u.length().max(v.length()).max(u.distance(v));
+                (u.cross(v).length() > thin * longest).then(|| self.face_normal(face))
+            })
+            .collect();
         let cos_limit = min_angle_deg.to_radians().cos();
         let mut edges: Vec<[u32; 2]> = faces_by_edge
-            .into_iter()
-            .filter(|(_, faces)| match faces.as_slice() {
-                [f, g] => self.face_normal(*f).dot(self.face_normal(*g)) < cos_limit,
-                _ => true,
+            .iter()
+            .filter(|(edge, faces)| {
+                let &[f, g] = faces.as_slice() else {
+                    return true;
+                };
+                let ends = edge.map(|v| self.vertices[v as usize]);
+                let (normal, other) = match (normals[f], normals[g]) {
+                    (Some(a), Some(b)) => return a.dot(b) < cos_limit,
+                    (Some(a), None) => (a, g),
+                    (None, Some(b)) => (b, f),
+                    // Inside a needle, or between two.
+                    (None, None) => return false,
+                };
+                ends[0].distance(ends[1]) > thin
+                    && match self.beyond_needles(other, **edge, &faces_by_edge, &normals) {
+                        Beyond::Face(across) => normal.dot(across) < cos_limit,
+                        Beyond::Border => true,
+                        Beyond::Unknown => false,
+                    }
             })
-            .map(|(edge, _)| edge)
+            .map(|(edge, _)| *edge)
             .collect();
         edges.sort_unstable();
         edges
+    }
+
+    /// What is on the other side of the needle `face`, entered through `edge`:
+    /// at the middle of that edge, needles have nearly no width.
+    fn beyond_needles(
+        &self,
+        mut face: usize,
+        mut edge: [u32; 2],
+        faces_by_edge: &HashMap<[u32; 2], Vec<usize>>,
+        normals: &[Option<DVec3>],
+    ) -> Beyond {
+        /// More needles side by side are not followed.
+        const MOST: usize = 32;
+        let point = |v: u32| self.vertices[v as usize];
+        let middle = (point(edge[0]) + point(edge[1])) / 2.0;
+        for _ in 0..MOST {
+            let distance = |[a, b]: [u32; 2]| {
+                let (a, along) = (point(a), point(b) - point(a));
+                let t = (middle - a).dot(along) / along.length_squared();
+                // Not a number when the ends are the same.
+                let t = if t.is_finite() {
+                    t.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                middle.distance(a + along * t)
+            };
+            let next = edges_of(&self.triangles[face])
+                .into_iter()
+                .filter(|e| *e != edge)
+                .min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+            let Some(next) = next else {
+                return Beyond::Unknown;
+            };
+            edge = next;
+            face = match faces_by_edge[&edge].as_slice() {
+                [f, g] if *f == face => *g,
+                [f, _] => *f,
+                _ => return Beyond::Border,
+            };
+            if let Some(normal) = normals[face] {
+                return Beyond::Face(normal);
+            }
+        }
+        Beyond::Unknown
     }
 
     /// The triangle hit first by the ray `origin + t * direction` (`t > 0`),
@@ -259,6 +328,24 @@ impl Mesh {
         }
         best
     }
+}
+
+/// Triangles thinner than this part of the size of the mesh are needles.
+const NEEDLE: f64 = 1e-7;
+
+/// What a needle separates a face from.
+enum Beyond {
+    /// A face with this normal.
+    Face(DVec3),
+    /// An open or non-manifold edge.
+    Border,
+    Unknown,
+}
+
+/// The sides of a triangle, each with its lower vertex first.
+fn edges_of(triangle: &[u32; 3]) -> [[u32; 2]; 3] {
+    let [a, b, c] = *triangle;
+    [[a, b], [b, c], [c, a]].map(|[a, b]| [a.min(b), a.max(b)])
 }
 
 /// Where a ray meets a mesh: see [`Mesh::raycast`].
@@ -333,6 +420,42 @@ mod tests {
         assert_eq!(b.min, DVec3::ZERO);
         assert_eq!(b.max, DVec3::ONE);
         assert_eq!(mesh.face_normal(0), DVec3::NEG_Z);
+    }
+
+    #[test]
+    fn needles_are_not_creases() {
+        // Two squares side by side, with a needle between them: `lift` is how
+        // much the second one is turned up at its far side.
+        let strip = |lift: f64| Mesh {
+            vertices: vec![
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(10.0, 0.0, 0.0),
+                DVec3::new(10.0, 10.0, 0.0),
+                DVec3::new(0.0, 10.0, 0.0),
+                // Above the shared side by a rounding error.
+                DVec3::new(10.0, 4.0, 1e-9),
+                DVec3::new(20.0, 0.0, lift),
+                DVec3::new(20.0, 10.0, lift),
+            ],
+            triangles: vec![
+                [0, 1, 2],
+                [0, 2, 3],
+                [1, 4, 2],
+                [1, 5, 4],
+                [4, 5, 6],
+                [4, 6, 2],
+            ],
+        };
+        let along_needle = |mesh: &Mesh| {
+            mesh.feature_edges(25.0)
+                .into_iter()
+                .filter(|e| e.iter().all(|v| [1, 2, 4].contains(v)))
+                .count()
+        };
+        assert!(strip(0.0).face_normal(2).z.abs() < 1e-6);
+        assert_eq!(along_needle(&strip(0.0)), 0);
+        // A real crease is still there, from both sides of the needle.
+        assert_eq!(along_needle(&strip(10.0)), 3);
     }
 
     #[test]
