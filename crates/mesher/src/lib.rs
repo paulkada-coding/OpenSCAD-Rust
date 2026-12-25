@@ -34,7 +34,7 @@ use std::sync::atomic::AtomicBool;
 use geometry::Mesh;
 use geometry::csg::{Node, SourceRef};
 use geometry::glam::DVec2;
-use geometry::instance::Instance;
+use geometry::instance::{Instance, Occurrence};
 
 use crate::eval::{Evaluator, Geom};
 
@@ -139,6 +139,9 @@ pub struct RenderOutput {
     /// it has. Includes objects without triangles of their own in `shape`
     /// (covered by others, consumed by `hull()`, marked `%`).
     pub instances: Vec<Instance>,
+    /// Every statement evaluated, once per evaluation: tells how many times
+    /// some code was run, and where each copy is. Instances refer to it.
+    pub occurrences: Vec<Occurrence>,
     /// OpenSCAD-style warnings raised while meshing (without the
     /// `WARNING:` prefix).
     pub warnings: Vec<String>,
@@ -260,6 +263,7 @@ fn render_inner(
         }
     }
     out.instances = std::mem::take(&mut ev.instances);
+    out.occurrences = std::mem::take(&mut ev.occurrences);
     out.sources = std::mem::take(&mut ev.sources);
     out.source_paths = std::mem::take(&mut ev.source_paths);
     out.source_colors = std::mem::take(&mut ev.source_colors);

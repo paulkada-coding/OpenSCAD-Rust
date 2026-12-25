@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use geometry::csg::{Node, NodeKind, OffsetKind, SourceRef};
 use geometry::glam::{DAffine3, DMat4, DVec2, DVec3};
-use geometry::instance::{Instance, InstanceShape};
+use geometry::instance::{Instance, InstanceShape, Occurrence};
 use manifold::clipper::Join;
 use manifold::{FillRule, Manifold, OpType};
 
@@ -87,6 +87,10 @@ pub struct Evaluator<'a> {
     color: Option<[f64; 4]>,
     /// Sources of the node being evaluated and of its ancestors.
     path: Vec<SourceRef>,
+    /// Every statement evaluated so far, once per evaluation.
+    pub occurrences: Vec<Occurrence>,
+    /// Index of the innermost statement being evaluated.
+    occurrence: Option<u32>,
     /// Every object evaluated so far, one per copy.
     pub instances: Vec<Instance>,
     /// Kernel original ID -> index into `instances`.
@@ -95,7 +99,7 @@ pub struct Evaluator<'a> {
     world: DMat4,
     /// Transform given to new instances. Like `world`, but it starts again
     /// from the identity inside a `resize()`, whose scaling is known only
-    /// after its children: the instances are completed then.
+    /// after its children: the instances and occurrences are completed then.
     placement: DMat4,
     /// Whether the node being evaluated is taken away from the model.
     subtracted: bool,
@@ -126,6 +130,8 @@ impl<'a> Evaluator<'a> {
             source_index: HashMap::new(),
             color: None,
             path: Vec::new(),
+            occurrences: Vec::new(),
+            occurrence: None,
             instances: Vec::new(),
             original_instances: HashMap::new(),
             world: DMat4::IDENTITY,
@@ -226,6 +232,7 @@ impl<'a> Evaluator<'a> {
             placement: self.placement,
             shape,
             subtracted: self.subtracted,
+            occurrence: self.occurrence.unwrap_or(u32::MAX),
             resized: false,
         });
         Some(id)
@@ -307,7 +314,17 @@ impl<'a> Evaluator<'a> {
             .filter(|s| self.path.last() != Some(s))
             .inspect(|s| self.path.push(*s))
             .is_some();
+        let outer = self.occurrence;
+        if let Some(source) = node.source.filter(|_| pushed) {
+            self.occurrence = Some(self.occurrences.len() as u32);
+            self.occurrences.push(Occurrence {
+                source,
+                parent: outer,
+                placement: self.placement,
+            });
+        }
         let result = self.eval_node(node);
+        self.occurrence = outer;
         if pushed {
             self.path.pop();
         }
@@ -367,6 +384,7 @@ impl<'a> Evaluator<'a> {
             }
             NodeKind::Resize { size, auto, .. } => {
                 let first = self.instances.len();
+                let first_occurrence = self.occurrences.len();
                 let saved = std::mem::replace(&mut self.placement, DMat4::IDENTITY);
                 let children = self.eval_children(&node.children);
                 self.placement = saved;
@@ -376,6 +394,9 @@ impl<'a> Evaluator<'a> {
                 for instance in &mut self.instances[first..] {
                     instance.placement = saved * m * instance.placement;
                     instance.resized |= resized;
+                }
+                for occurrence in &mut self.occurrences[first_occurrence..] {
+                    occurrence.placement = saved * m * occurrence.placement;
                 }
                 g.transform(&m)
             }

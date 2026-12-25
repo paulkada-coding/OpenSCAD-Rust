@@ -58,7 +58,7 @@ documentation and observed behavior.
 
 ```
 crates/
-  scad-syntax/     logos lexer, recursive parser, lossless rowan CST, AST, lexical diagnostics, surgical CST edits; `edit`: placing, combining, copying statements and changing their numbers
+  scad-syntax/     logos lexer, recursive parser, lossless rowan CST, AST, lexical diagnostics, surgical CST edits; `edit`: placing, combining, copying statements and changing their numbers, finding them (`locate`)
   scad-customizer/ OpenSCAD Customizer parameter extraction, `.param` JSON export, value-to-literal formatting, `<stem>.json` presets
   scad-font/       font discovery (`fontdb` + Liberation Sans SIL OFL), `rustybuzz` shaping, `skrifa` metrics and 2D outlines
   scad-eval/       interpreter, lexical scopes + dynamic `$` variables, cross-run `SourceCache`, `Value::Object`, builtins
@@ -71,7 +71,7 @@ crates/
   viewer/          egui viewport widget (Scene + camera + mouse + picking rays), shared by `app` and `web-viewer`
   web-viewer/      wasm32 cdylib: the viewer in a web page (`eframe` web, WebGPU → WebGL 2), JS API `WebViewer` (`load_stl`, `set_mesh`); `www/index.html`; empty on native
   ai/              (to do) Claude/Gemini providers, tools
-  app/             egui UI: menu, code editor (highlighting, live evaluation of the buffer), model panel, click on the model → code (selection), Customizer ("Parameters") panel + presets, viewport, status bar, persistent settings, icon/metadata (`build.rs`, `assets/`), in-app updater (`update.rs`)
+  app/             egui UI: menu, code editor (highlighting, live evaluation of the buffer), model panel, click on the model → code (selection), object tools (`tools/`, one module per tool), one undo history (`history.rs`), Customizer ("Parameters") panel + presets, viewport, status bar, persistent settings, icon/metadata (`build.rs`, `assets/`), in-app updater (`update.rs`)
 third_party/       eframe and egui-wgpu 0.38.1 adapted to wgpu 31 (`[patch.crates-io]`), until egui supports it
 installer/         Inno Setup script (`OpenSCAD-Rust.iss`: per-user install, optional `.scad` association, silent `/RELAUNCH` updates)
 tools/

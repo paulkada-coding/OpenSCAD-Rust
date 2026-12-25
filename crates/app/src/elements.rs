@@ -10,7 +10,7 @@ use std::sync::mpsc::Receiver;
 
 use eframe::egui::{self, Key};
 use geometry::Mesh;
-use geometry::glam::DVec3;
+use geometry::glam::{DMat4, DVec3};
 use geometry::pick::{EdgeIndex, MeshIndex, PickRay};
 use geometry::topology::{EdgeKind, FaceKind, Topology};
 use render::wgpu;
@@ -63,20 +63,109 @@ impl PickMode {
 /// The displayed model, ready for picking its faces and edges.
 struct Shape {
     mesh: Mesh,
+    /// The object each triangle belongs to, when known.
+    labels: Option<Vec<u32>>,
     topology: Topology,
     triangles: MeshIndex,
     edges: EdgeIndex,
 }
 
 impl Shape {
-    fn new(mesh: Mesh, labels: Option<&[u32]>) -> Self {
-        let topology = Topology::new(&mesh, labels);
+    fn new(mesh: Mesh, labels: Option<Vec<u32>>) -> Self {
+        let topology = Topology::new(&mesh, labels.as_deref());
         Self {
             triangles: MeshIndex::new(&mesh),
             edges: EdgeIndex::new(&mesh, &topology),
             topology,
             mesh,
+            labels,
         }
+    }
+
+    /// The object a face belongs to: faces never span two of them.
+    fn object_of_face(&self, face: usize) -> Option<u32> {
+        let triangle = *self.topology.faces()[face].triangles.first()?;
+        self.labels.as_ref()?.get(triangle as usize).copied()
+    }
+
+    fn objects_of_edge(&self, edge: usize) -> impl Iterator<Item = u32> + '_ {
+        let faces = self.topology.edges()[edge].faces;
+        faces
+            .into_iter()
+            .flatten()
+            .filter_map(|face| self.object_of_face(face as usize))
+    }
+
+    /// What is needed to find a face or an edge again in another mesh.
+    fn trace(&self, mode: PickMode, element: usize) -> Option<Trace> {
+        let average = |points: &mut dyn Iterator<Item = DVec3>| {
+            let (sum, count) = points.fold((DVec3::ZERO, 0.0), |(s, n), p| (s + p, n + 1.0));
+            sum / f64::max(count, 1.0)
+        };
+        match mode {
+            PickMode::Code => None,
+            PickMode::Face => {
+                let face = &self.topology.faces()[element];
+                let (kind, point, direction) = match face.kind {
+                    FaceKind::Plane { origin, normal } => (TraceKind::Plane, origin, normal),
+                    FaceKind::Cylinder { origin, axis, .. } => (TraceKind::Cylinder, origin, axis),
+                    FaceKind::Other => {
+                        let mesh = &self.mesh;
+                        let mut corners = face
+                            .triangles
+                            .iter()
+                            .flat_map(|&t| mesh.triangle(t as usize));
+                        (TraceKind::Surface, average(&mut corners), DVec3::ZERO)
+                    }
+                };
+                Some(Trace {
+                    object: self.object_of_face(element)?,
+                    kind,
+                    point,
+                    direction,
+                })
+            }
+            PickMode::Edge => {
+                let edge = &self.topology.edges()[element];
+                let middle = average(&mut edge.points.iter().copied());
+                let (kind, point, direction) = match edge.kind {
+                    EdgeKind::Line => {
+                        let ends = edge.points.first().zip(edge.points.last());
+                        let along = ends.map_or(DVec3::ZERO, |(a, b)| *b - *a);
+                        (TraceKind::Line, middle, along.normalize_or_zero())
+                    }
+                    EdgeKind::Circle { center, axis, .. } => (TraceKind::Circle, center, axis),
+                    EdgeKind::Other => (TraceKind::Curve, middle, DVec3::ZERO),
+                };
+                Some(Trace {
+                    object: self.objects_of_edge(element).next()?,
+                    kind,
+                    point,
+                    direction,
+                })
+            }
+        }
+    }
+
+    /// The face or edge of the same object that is most like a traced one.
+    fn find(&self, mode: PickMode, wanted: &Trace) -> Option<usize> {
+        let count = match mode {
+            PickMode::Code => 0,
+            PickMode::Face => self.topology.faces().len(),
+            PickMode::Edge => self.topology.edges().len(),
+        };
+        let of_object = |element: usize| match mode {
+            PickMode::Code => false,
+            PickMode::Face => self.object_of_face(element) == Some(wanted.object),
+            PickMode::Edge => self.objects_of_edge(element).any(|o| o == wanted.object),
+        };
+        (0..count)
+            .filter(|&element| of_object(element))
+            .filter_map(|element| Some((element, self.trace(mode, element)?)))
+            .filter(|(_, found)| found.kind == wanted.kind && found.points_like(wanted))
+            .map(|(element, found)| (element, found.point.distance_squared(wanted.point)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(element, _)| element)
     }
 
     /// The face or edge under a ray, with a triangle it belongs to.
@@ -210,6 +299,63 @@ impl Shape {
                 rows: vec![length],
                 datum: Datum::Freeform,
             },
+        }
+    }
+}
+
+/// Cosine of the largest angle between a face or an edge and the same one
+/// after a change.
+const SAME_DIRECTION: f64 = 0.99;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceKind {
+    Plane,
+    Cylinder,
+    Surface,
+    Line,
+    Circle,
+    Curve,
+}
+
+/// A face or an edge, described so that it can be found again after the model
+/// has changed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Trace {
+    /// The object it is on, as given by the labels of the triangles.
+    object: u32,
+    kind: TraceKind,
+    point: DVec3,
+    /// Normal or axis, zero when it has none.
+    direction: DVec3,
+}
+
+impl Trace {
+    fn points_like(&self, other: &Self) -> bool {
+        let cosine = self.direction.dot(other.direction);
+        match self.kind {
+            // The normal of a flat face points out of the object.
+            TraceKind::Plane => cosine > SAME_DIRECTION,
+            TraceKind::Cylinder | TraceKind::Line | TraceKind::Circle => {
+                cosine.abs() > SAME_DIRECTION
+            }
+            TraceKind::Surface | TraceKind::Curve => true,
+        }
+    }
+
+    /// The same element on the object that took the place of its own.
+    fn moved(&self, object: u32, motion: &DMat4) -> Self {
+        let direction = match self.kind {
+            // Normals follow the inverse transposed.
+            TraceKind::Plane => {
+                (motion.inverse().transpose() * self.direction.extend(0.0)).truncate()
+            }
+            _ => motion.transform_vector3(self.direction),
+        };
+        Self {
+            object,
+            kind: self.kind,
+            point: motion.transform_point3(self.point),
+            direction: direction.normalize_or_zero(),
         }
     }
 }
@@ -397,6 +543,9 @@ pub struct Elements {
     analysis: Option<Receiver<Shape>>,
     /// Faces or edges, depending on the mode; at most two.
     selected: Vec<usize>,
+    /// Elements selected before the model changed, to be found again in the new
+    /// one once it has been analyzed.
+    lost: Vec<Trace>,
     hovered: Option<usize>,
     /// The ray `hovered` was computed for.
     last_ray: Option<PickRay>,
@@ -432,8 +581,53 @@ impl Elements {
         self.forget_elements();
     }
 
+    /// Like [`Self::model_changed`], for a new version of the same model: the
+    /// selection is kept. `continuation` gives the object that took the place
+    /// of an old one, and how it moved.
+    pub fn model_updated(&mut self, continuation: impl Fn(u32) -> Option<(u32, DMat4)>) {
+        let traces = match &self.shape {
+            Some(shape) => self
+                .selected
+                .iter()
+                .filter_map(|&element| shape.trace(self.mode, element))
+                .collect(),
+            // The previous version was not analyzed in time.
+            None => std::mem::take(&mut self.lost),
+        };
+        self.model_changed();
+        self.lost = traces
+            .iter()
+            .filter_map(|trace| {
+                let (object, motion) = continuation(trace.object)?;
+                Some(trace.moved(object, &motion))
+            })
+            .collect();
+    }
+
+    /// Finds the elements selected before the model changed. Returns whether
+    /// there were some and none is left.
+    fn recover(&mut self) -> bool {
+        let lost = std::mem::take(&mut self.lost);
+        let Some(shape) = self.shape.as_ref().filter(|_| !lost.is_empty()) else {
+            return false;
+        };
+        self.selected = lost
+            .iter()
+            .filter_map(|trace| shape.find(self.mode, trace))
+            .collect();
+        self.selected.dedup();
+        self.measures = self
+            .selected
+            .iter()
+            .map(|&e| shape.measure(self.mode, e))
+            .collect();
+        self.selection_changed = true;
+        self.selected.is_empty()
+    }
+
     fn forget_elements(&mut self) {
         self.selected.clear();
+        self.lost.clear();
         self.measures.clear();
         self.hovered = None;
         self.last_ray = None;
@@ -443,16 +637,23 @@ impl Elements {
 
     pub fn clear_selection(&mut self) {
         self.selected.clear();
+        self.lost.clear();
         self.measures.clear();
         self.selection_changed = true;
     }
 
     /// Starts analyzing the displayed solid if its faces and edges are needed
     /// and not known, and receives the result. `labels` is a number per
-    /// triangle that tells apart the objects of the model.
-    pub fn prepare(&mut self, solid: Option<&Mesh>, labels: Option<&[u32]>, ctx: &egui::Context) {
+    /// triangle that tells apart the objects of the model. Returns whether the
+    /// elements selected before a change of the model no longer exist.
+    pub fn prepare(
+        &mut self,
+        solid: Option<&Mesh>,
+        labels: Option<&[u32]>,
+        ctx: &egui::Context,
+    ) -> bool {
         if self.mode == PickMode::Code || self.shape.is_some() {
-            return;
+            return false;
         }
         if let Some(analysis) = &self.analysis {
             // Should the analysis fail, keeping the receiver avoids trying again
@@ -460,20 +661,22 @@ impl Elements {
             if let Ok(shape) = analysis.try_recv() {
                 self.shape = Some(shape);
                 self.analysis = None;
+                return self.recover();
             }
-            return;
+            return false;
         }
         let Some(solid) = solid else {
-            return;
+            return false;
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         let (mesh, labels) = (solid.clone(), labels.map(<[u32]>::to_vec));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(Shape::new(mesh, labels.as_deref()));
+            let _ = sender.send(Shape::new(mesh, labels));
             ctx.request_repaint();
         });
         self.analysis = Some(receiver);
+        false
     }
 
     /// Updates what is under the mouse.
@@ -662,7 +865,7 @@ mod tests {
     fn shape(code: &str) -> Shape {
         let (mesh, labels) = render(Path::new("model.scad"), code);
         assert_eq!(labels.len(), mesh.triangle_count());
-        Shape::new(mesh, Some(&labels))
+        Shape::new(mesh, Some(labels))
     }
 
     /// Numbers of planes, cylinders and other faces.
@@ -771,7 +974,7 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/porta_carte.scad");
         let code = std::fs::read_to_string(&path).expect("example");
         let (mesh, labels) = render(&path, &code);
-        let model = Shape::new(mesh, Some(&labels));
+        let model = Shape::new(mesh, Some(labels));
         // Rounded corners of the box (RC) and of the lid (RC + EST). The
         // latter are rounded twice: the corners of the second polygon are on
         // a circle slightly smaller than the nominal one.
@@ -855,6 +1058,52 @@ mod tests {
         assert!(elements.hovered.is_some() && elements.hover_changed);
         elements.hover(None);
         assert_eq!(elements.hovered, None);
+    }
+
+    #[test]
+    fn selection_survives_a_new_version_of_the_model() {
+        let code = "cube([10, 10, 20]);\ntranslate([20, 0, 0]) cube(10);";
+        let select = |mode: PickMode, x: f64, y: f64| {
+            let mut elements = Elements {
+                mode,
+                shape: Some(shape(code)),
+                ..Default::default()
+            };
+            let click = elements.click(&down(x, y), false);
+            assert!(matches!(click, Click::Selected { .. }));
+            elements
+        };
+        // The second cube becomes the first object, 5 mm higher and turned.
+        let motion = DMat4::from_translation(DVec3::new(0.0, 0.0, 5.0));
+        let newer = "translate([20, 0, 5]) cube(10);\ncube([10, 10, 20]);";
+        let follow = |object: u32| (object == 1).then_some((0, motion));
+        for mode in [PickMode::Face, PickMode::Edge] {
+            let mut elements = select(mode, 29.8, 5.0);
+            elements.model_updated(follow);
+            assert!(!elements.has_selection());
+            // One more change before the analysis is finished.
+            elements.model_updated(|object| Some((object, DMat4::IDENTITY)));
+            elements.shape = Some(shape(newer));
+            assert!(!elements.recover());
+            assert_eq!(elements.selected.len(), 1);
+            let trace = elements
+                .shape
+                .as_ref()
+                .and_then(|s| s.trace(mode, elements.selected[0]))
+                .expect("trace");
+            let (x, direction) = match mode {
+                PickMode::Edge => (30.0, trace.direction.y.abs()),
+                _ => (25.0, trace.direction.z),
+            };
+            assert!(trace.point.abs_diff_eq(DVec3::new(x, 5.0, 15.0), 1e-9));
+            assert!((direction - 1.0).abs() < 1e-9);
+        }
+        // The object is gone.
+        let mut elements = select(PickMode::Face, 5.0, 5.0);
+        elements.model_updated(follow);
+        elements.shape = Some(shape(newer));
+        elements.recover();
+        assert!(!elements.has_selection());
     }
 
     #[test]

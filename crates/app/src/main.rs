@@ -5,8 +5,10 @@ mod app;
 mod customizer;
 mod editor;
 mod elements;
+mod history;
 mod selection;
 mod settings;
+mod tools;
 mod update;
 mod worker;
 
