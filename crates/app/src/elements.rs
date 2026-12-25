@@ -520,6 +520,24 @@ fn vector(v: DVec3) -> String {
     format!("{}, {}, {}", number(v.x), number(v.y), number(v.z))
 }
 
+/// The selected faces or edges, as the tools see them.
+#[derive(Clone, Copy)]
+#[allow(dead_code, reason = "for D5 and D7")]
+pub struct Picked<'a> {
+    /// Faces or edges.
+    pub mode: PickMode,
+    /// The model they are on.
+    pub mesh: &'a Mesh,
+    /// The object (`mesher::RenderOutput::instances`) each triangle belongs to.
+    pub objects: Option<&'a [u32]>,
+    pub topology: &'a Topology,
+    /// Indices in `Topology::faces` or `edges`, never empty, in the order of
+    /// the clicks.
+    pub selected: &'a [usize],
+    /// Changes when other elements are selected.
+    pub revision: u64,
+}
+
 /// Outcome of a click on the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
@@ -538,10 +556,12 @@ pub enum Click {
 #[derive(Default)]
 pub struct Elements {
     mode: PickMode,
+    /// Changes when other elements are selected.
+    revision: u64,
     /// The displayed model, once analyzed.
     shape: Option<Shape>,
     analysis: Option<Receiver<Shape>>,
-    /// Faces or edges, depending on the mode; at most two.
+    /// Faces or edges, depending on the mode, in the order of the clicks.
     selected: Vec<usize>,
     /// Elements selected before the model changed, to be found again in the new
     /// one once it has been analyzed.
@@ -562,6 +582,31 @@ impl Elements {
 
     pub fn has_selection(&self) -> bool {
         !self.selected.is_empty()
+    }
+
+    /// The selected faces or edges, for the tools.
+    pub fn picked(&self) -> Option<Picked<'_>> {
+        let shape = self.shape.as_ref().filter(|_| self.has_selection())?;
+        Some(Picked {
+            mode: self.mode,
+            mesh: &shape.mesh,
+            objects: shape.labels.as_deref(),
+            topology: &shape.topology,
+            selected: &self.selected,
+            revision: self.revision,
+        })
+    }
+
+    /// Whether the faces or edges that were selected are still being looked for
+    /// in the new model.
+    pub fn is_recovering(&self) -> bool {
+        !self.lost.is_empty()
+    }
+
+    /// The highlight of the viewport was replaced by something else: puts it
+    /// back.
+    pub fn restore_highlight(&mut self) {
+        self.selection_changed = true;
     }
 
     /// Switches what a click selects, forgetting the selection.
@@ -622,6 +667,7 @@ impl Elements {
             .map(|&e| shape.measure(self.mode, e))
             .collect();
         self.selection_changed = true;
+        self.revision += 1;
         self.selected.is_empty()
     }
 
@@ -631,6 +677,7 @@ impl Elements {
         self.measures.clear();
         self.hovered = None;
         self.last_ray = None;
+        self.revision += 1;
         self.selection_changed = false;
         self.hover_changed = false;
     }
@@ -639,6 +686,7 @@ impl Elements {
         self.selected.clear();
         self.lost.clear();
         self.measures.clear();
+        self.revision += 1;
         self.selection_changed = true;
     }
 
@@ -697,9 +745,9 @@ impl Elements {
         }
     }
 
-    /// Selects what is under the ray; with `extend` (Shift), as the second
-    /// element to measure against the first.
-    pub fn click(&mut self, ray: &PickRay, extend: bool) -> Click {
+    /// Selects what is under the ray; with `extend` (Shift), next to what is
+    /// selected already, up to `most` elements: the last one is replaced.
+    pub fn click(&mut self, ray: &PickRay, extend: bool, most: usize) -> Click {
         let Some(shape) = &self.shape else {
             return Click::NotReady;
         };
@@ -715,8 +763,9 @@ impl Elements {
         } else if self.selected.contains(&element) {
             return Click::Unchanged;
         }
-        self.selected.truncate(1);
+        self.selected.truncate(most.max(1) - 1);
         self.selected.push(element);
+        self.revision += 1;
         self.measures = self
             .selected
             .iter()
@@ -814,7 +863,14 @@ impl Elements {
                     }
                 });
         };
-        for (i, measures) in self.measures.iter().enumerate() {
+        // A long list would push the rest of the panel away.
+        let listed = if self.measures.len() > 2 {
+            ui.label(format!("{} selected", self.measures.len()));
+            &[]
+        } else {
+            self.measures.as_slice()
+        };
+        for (i, measures) in listed.iter().enumerate() {
             ui.add_space(4.0);
             ui.label(if self.measures.len() > 1 {
                 format!("{}. {}", i + 1, measures.title)
@@ -1011,11 +1067,11 @@ mod tests {
             mode: PickMode::Face,
             ..Default::default()
         };
-        assert_eq!(elements.click(&down(5.0, 5.0), false), Click::NotReady);
+        assert_eq!(elements.click(&down(5.0, 5.0), false, 2), Click::NotReady);
         // A step: two horizontal faces, 10 mm apart.
         elements.shape = Some(shape("cube([10, 10, 20]);\ncube([30, 10, 10]);"));
         assert!(matches!(
-            elements.click(&down(5.0, 5.0), false),
+            elements.click(&down(5.0, 5.0), false, 2),
             Click::Selected { .. }
         ));
         assert_eq!(elements.measures.len(), 1);
@@ -1026,7 +1082,7 @@ mod tests {
                 .contains(&("Area", "100 mm²".to_string()))
         );
         assert!(matches!(
-            elements.click(&down(20.0, 5.0), true),
+            elements.click(&down(20.0, 5.0), true, 2),
             Click::Selected { .. }
         ));
         assert_eq!(elements.selected.len(), 2);
@@ -1039,18 +1095,25 @@ mod tests {
             ]
         );
         // Beside the model: Shift keeps the selection.
-        assert_eq!(elements.click(&down(50.0, 50.0), true), Click::Unchanged);
-        assert_eq!(elements.click(&down(50.0, 50.0), false), Click::Cleared);
+        assert_eq!(elements.click(&down(50.0, 50.0), true, 2), Click::Unchanged);
+        assert_eq!(elements.click(&down(50.0, 50.0), false, 2), Click::Cleared);
         assert!(!elements.has_selection());
 
         elements.mode = PickMode::Edge;
         // 0.3 mm from the edge at x = 30: 3 points.
         assert!(matches!(
-            elements.click(&down(29.7, 5.0), false),
+            elements.click(&down(29.7, 5.0), false, 2),
             Click::Selected { .. }
         ));
         assert_eq!(elements.measures[0].title, "Straight edge");
         assert_eq!(elements.measures[0].rows[0], ("Length", "10 mm".into()));
+        // Tools can ask for more than two; the last one is replaced beyond that.
+        let revision = elements.picked().expect("picked").revision;
+        for (x, y, count) in [(20.0, 0.3, 2), (20.0, 9.7, 3), (10.3, 5.0, 3)] {
+            elements.click(&down(x, y), true, 3);
+            assert_eq!(elements.picked().expect("picked").selected.len(), count);
+        }
+        assert_eq!(elements.picked().expect("picked").revision, revision + 3);
         // The middle of the face is far from every edge.
         elements.hover(Some(down(5.0, 5.0)));
         assert_eq!(elements.hovered, None);
@@ -1069,7 +1132,7 @@ mod tests {
                 shape: Some(shape(code)),
                 ..Default::default()
             };
-            let click = elements.click(&down(x, y), false);
+            let click = elements.click(&down(x, y), false, 2);
             assert!(matches!(click, Click::Selected { .. }));
             elements
         };

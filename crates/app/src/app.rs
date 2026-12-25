@@ -601,7 +601,8 @@ impl ViewerApp {
 
     /// Selects the clicked face or edge, and shows its code.
     fn pick_element(&mut self, ray: PickRay, extend: bool) {
-        let click = self.elements.click(&ray, extend);
+        let most = self.tools.most_elements();
+        let click = self.elements.click(&ray, extend, most);
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -790,7 +791,7 @@ impl ViewerApp {
             selection.level = 0;
         }
         self.update_highlight(false);
-        let view = view_of(self.document.as_ref());
+        let view = view_of(self.document.as_ref(), &self.elements);
         self.tools.update(&view);
         let event = self.tools.choose(index, &view);
         self.handle_tool_event(event);
@@ -1376,7 +1377,7 @@ impl ViewerApp {
         if self.tools.is_active() {
             ui.add_space(12.0);
             ui.separator();
-            let view = view_of(Some(doc));
+            let view = view_of(Some(doc), &self.elements);
             self.tools.update(&view);
             tool_event = self.tools.panel(ui, &view);
         }
@@ -1843,7 +1844,7 @@ impl eframe::App for ViewerApp {
             ui.horizontal_wrapped(|ui| {
                 mode = self.elements.mode_ui(ui);
                 ui.separator();
-                let view = view_of(self.document.as_ref());
+                let view = view_of(self.document.as_ref(), &self.elements);
                 self.tools.update(&view);
                 tool = self.tools.toolbar(ui, &view);
             });
@@ -1856,7 +1857,7 @@ impl eframe::App for ViewerApp {
         }
 
         let render_state = self.render_state.clone();
-        let view = view_of(self.document.as_ref());
+        let view = view_of(self.document.as_ref(), &self.elements);
         self.tools.update(&view);
         let (response, dragged) = egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -1871,13 +1872,14 @@ impl eframe::App for ViewerApp {
         self.handle_tool_event(dragged);
         self.handle_tool_event(confirmed);
 
-        let view = view_of(self.document.as_ref());
+        let view = view_of(self.document.as_ref(), &self.elements);
         self.tools.update(&view);
         let device = &render_state.device;
         if self
             .tools
             .show_preview(&mut self.viewport, device, &view, &ctx)
         {
+            self.elements.restore_highlight();
             self.update_highlight(false);
         }
     }
@@ -1893,7 +1895,7 @@ impl eframe::App for ViewerApp {
 }
 
 /// The document as the modeling tools need it, or why they cannot change it.
-fn view_of(document: Option<&Document>) -> ViewResult<'_> {
+fn view_of<'a>(document: Option<&'a Document>, elements: &'a Elements) -> ViewResult<'a> {
     let reason = |text: &str| Err(Blocked::Reason(text.into()));
     let Some(doc) = document else {
         return reason("Create a file first (File → New), or open one.");
@@ -1904,7 +1906,8 @@ fn view_of(document: Option<&Document>) -> ViewResult<'_> {
     if !editor.is_editable() {
         return reason("This file cannot be edited.");
     }
-    if doc.pending.is_some() {
+    // The faces or edges are found again a moment after the new model.
+    if doc.pending.is_some() || elements.is_recovering() {
         return Err(Blocked::Busy);
     }
     if doc.evaluated_revision != editor.revision() {
@@ -1927,6 +1930,7 @@ fn view_of(document: Option<&Document>) -> ViewResult<'_> {
         provenance: doc.provenance.as_ref(),
         selection: doc.selection.as_ref(),
         second: doc.second.as_ref(),
+        elements: elements.picked(),
     })
 }
 

@@ -37,7 +37,7 @@ use scad_syntax::edit::{
 };
 use viewer::Viewport;
 
-use crate::elements::PickMode;
+use crate::elements::{PickMode, Picked};
 use crate::selection::{Provenance, Selection};
 use gizmo::{AXIS_COLORS, Drag, Gizmo, GizmoEvent, Handle, HandleKind};
 use object::{Axes, Frame, Object};
@@ -62,6 +62,9 @@ struct Target<'a> {
     object: &'a Result<Object, String>,
     /// The object selected with Shift.
     second: &'a Result<Object, String>,
+    /// The selected faces or edges, for the tools whose clicks select them.
+    #[allow(dead_code, reason = "for D5 and D7")]
+    elements: Option<Picked<'a>>,
 }
 
 impl<'a> Target<'a> {
@@ -79,6 +82,9 @@ impl<'a> Target<'a> {
 enum Preview {
     /// The copies of the selected object, moved by these matrices.
     Object(Vec<DMat4>),
+    /// Something else, shown in place of the highlight of the selection.
+    #[allow(dead_code, reason = "for D5 and D7")]
+    Mesh(Mesh),
 }
 
 /// An edit of the code, not applied yet.
@@ -137,6 +143,11 @@ trait Tool {
         PickMode::Code
     }
 
+    /// How many faces or edges can be selected together with Shift.
+    fn most_elements(&self) -> usize {
+        2
+    }
+
     /// Whether choosing the tool already does everything, without a panel.
     fn runs_at_once(&self) -> bool {
         false
@@ -189,6 +200,7 @@ pub struct View<'a> {
     pub provenance: Option<&'a Provenance>,
     pub selection: Option<&'a Selection>,
     pub second: Option<&'a Selection>,
+    pub elements: Option<Picked<'a>>,
 }
 
 /// Why the code cannot be changed now.
@@ -217,17 +229,19 @@ pub enum ToolEvent {
 type SelectionKey = Option<(SourceRef, usize, u32)>;
 
 struct Cached {
-    /// Render, first and second selection the objects were made for.
-    key: (u64, SelectionKey, SelectionKey),
+    /// Render, first and second selection the objects were made for, and
+    /// revision of the selected faces or edges.
+    key: (u64, SelectionKey, SelectionKey, Option<u64>),
     object: Result<Object, String>,
     second: Result<Object, String>,
 }
 
 impl Cached {
-    fn target(&self) -> Target<'_> {
+    fn target<'a>(&'a self, view: Option<&View<'a>>) -> Target<'a> {
         Target {
             object: &self.object,
             second: &self.second,
+            elements: view.and_then(|v| v.elements),
         }
     }
 }
@@ -277,6 +291,11 @@ impl Tools {
     /// What clicks must select for a tool.
     pub fn pick_mode(&self, index: usize) -> PickMode {
         self.tools[index].pick_mode()
+    }
+
+    /// How many faces or edges can be selected together.
+    pub fn most_elements(&self) -> usize {
+        self.active.map_or(2, |i| self.tools[i].most_elements())
     }
 
     /// Whether the tool stays in use after it was chosen.
@@ -339,7 +358,12 @@ impl Tools {
             return;
         };
         let key_of = |s: Option<&Selection>| s.map(|s| (s.current().source, s.level, s.instance));
-        let key = (view.generation, key_of(view.selection), key_of(view.second));
+        let key = (
+            view.generation,
+            key_of(view.selection),
+            key_of(view.second),
+            view.elements.map(|e| e.revision),
+        );
         if self.cached.as_ref().is_some_and(|c| c.key == key) {
             return;
         }
@@ -365,7 +389,7 @@ impl Tools {
             let active = self.is_current(index);
             let reason = match (view, &self.cached) {
                 (Err(Blocked::Reason(reason)), _) => Some(reason.clone()),
-                (_, Some(cached)) => tool.availability(&cached.target()).err(),
+                (_, Some(cached)) => tool.availability(&cached.target(view.as_ref().ok())).err(),
                 (_, None) => None,
             };
             let mut hint = tool.hint().to_owned();
@@ -409,7 +433,7 @@ impl Tools {
         let Some(cached) = &self.cached else {
             return ToolEvent::None;
         };
-        if let Err(reason) = self.tools[index].availability(&cached.target()) {
+        if let Err(reason) = self.tools[index].availability(&cached.target(Some(view))) {
             return ToolEvent::Failed(reason);
         }
         if self.tools[index].runs_at_once() {
@@ -444,10 +468,12 @@ impl Tools {
             ui.weak("Evaluating…");
             return ToolEvent::None;
         };
-        let target = cached.target();
+        let target = cached.target(view.as_ref().ok());
         let tool = &mut self.tools[index];
         let reason = match view {
             Err(Blocked::Reason(reason)) => Err(reason.clone()),
+            // The faces and edges of the new model are not known yet.
+            Err(Blocked::Busy) if tool.pick_mode() != PickMode::Code => Err("Evaluating…".into()),
             _ => tool.availability(&target),
         };
         if let Err(reason) = reason {
@@ -476,7 +502,7 @@ impl Tools {
             self.gizmo.ui(ui, viewport, &[]);
             return ToolEvent::None;
         };
-        let target = cached.target();
+        let target = cached.target(Some(view));
         let tool = &mut self.tools[index];
         let handles = if tool.availability(&target).is_ok() {
             tool.handles(&target)
@@ -524,7 +550,9 @@ impl Tools {
         ctx: &egui::Context,
     ) -> bool {
         let wanted = match (self.active, &self.cached, view) {
-            (Some(index), Some(cached), Ok(_)) => self.tools[index].preview(&cached.target()),
+            (Some(index), Some(cached), Ok(view)) => {
+                self.tools[index].preview(&cached.target(Some(view)))
+            }
             // Stays until the new model arrives.
             (Some(_), _, Err(Blocked::Busy)) => return false,
             _ => None,
@@ -537,6 +565,11 @@ impl Tools {
             (Some(Preview::Object(motions)), Some(object)) => {
                 viewport.set_selection(device, Some(&object.moved(motions)));
                 self.boxes = object.moved_boxes(motions);
+                false
+            }
+            (Some(Preview::Mesh(mesh)), _) => {
+                viewport.set_selection(device, Some(mesh));
+                self.boxes.clear();
                 false
             }
             _ => {
@@ -555,7 +588,7 @@ impl Tools {
         let Some(cached) = &self.cached else {
             return ToolEvent::None;
         };
-        let change = match self.tools[index].edit(&cached.target(), view.text) {
+        let change = match self.tools[index].edit(&cached.target(Some(view)), view.text) {
             Ok(change) if change.edits.is_empty() => return ToolEvent::None,
             Ok(change) => change,
             Err(reason) => {

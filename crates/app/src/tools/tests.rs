@@ -96,14 +96,18 @@ fn run_on(
     object: &Result<Object, String>,
     second: &Result<Object, String>,
 ) -> Outcome {
-    let target = Target { object, second };
+    let target = Target {
+        object,
+        second,
+        elements: None,
+    };
     assert_eq!(tool.availability(&target), Ok(()));
     let change = tool.edit(&target, &before.text).expect("edit");
     let text = apply_edits(&before.text, &change.edits).expect("apply");
     let followed = change.follow.find(&text, &change.edits);
-    let preview = tool.preview(&target).map(|Preview::Object(motions)| {
-        let object = target.object().expect("object");
-        object.moved(&motions)
+    let preview = tool.preview(&target).map(|preview| match preview {
+        Preview::Object(motions) => target.object().expect("object").moved(&motions),
+        Preview::Mesh(mesh) => mesh,
     });
     Outcome {
         change,
@@ -214,6 +218,7 @@ fn inside_something_stretched() {
             let target = Target {
                 object: &object,
                 second: &NOTHING,
+                elements: None,
             };
             let rotate = Rotate::by(Axes::World, 2, 25.0);
             assert_eq!(rotate.edit(&target, &before), Err(STRETCHED.to_owned()));
@@ -382,6 +387,7 @@ fn combining_keeps_the_order_of_the_selection() {
     let target = Target {
         object: &sphere,
         second: &NOTHING,
+        elements: None,
     };
     assert!(difference.edit(&target, &before.text).is_err());
 }
@@ -442,6 +448,7 @@ fn dragging_moves_in_steps() {
     let target = Target {
         object: &object,
         second: &NOTHING,
+        elements: None,
     };
     let drag = |amount: f64, fine: bool, started: bool| Drag {
         started,
@@ -629,6 +636,7 @@ fn view<'a>(rendered: &'a Rendered, selection: &'a Selection) -> View<'a> {
         provenance: rendered.provenance.as_ref(),
         selection: Some(selection),
         second: None,
+        elements: None,
     }
 }
 

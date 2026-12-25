@@ -40,16 +40,15 @@ Meshes, exports and expected files should not change.
 `edit` returns a `Change`: the edits from `scad_syntax::edit`, what to select afterwards (`Follow`), how many copies change
 and a sentence for the status bar. An error is shown to the user. No edits means that there is nothing to do.
 
-What D5 and D7 will need to extend, left out because nothing uses it yet:
+For D5 and D7, added after the review on top of the delivery:
 
-- `pick_mode()` can already return `PickMode::Face` or `Edge`, but `Target` has only the object: the selected faces or
-  edges must be added to `View` and `Target` (from `Elements`), and to the key in `Tools::update`, or the target will be stale.
-- `Preview` has the single variant `Object` (matrices); a variant with a mesh goes in `Tools::show_preview`. The test helper `run_on`
-  destructures the only variant and must be adapted. In Face mode the blue highlight belongs to `Elements`: after a preview it
-  must be put back by it (`update_highlight` does so only in the Code mode).
+- `Target::elements` (`elements::Picked`): the selected faces or edges with their mesh and topology. A tool that works on them returns
+  `PickMode::Face` or `Edge` from `pick_mode()`, and how many can be selected with Shift from `most_elements()`. Its `availability()` should
+  return `Ok` when nothing is selected yet, and the panel say what to click: otherwise the tool cannot be chosen from the toolbar.
+- `Preview::Mesh`: any mesh, shown in place of the blue highlight, which is put back afterwards.
+- Remove the three `#[allow(dead_code, …)]` in `tools/mod.rs` and `elements.rs` once they are used.
+- While the faces or edges of a new model are being found again, the tools are `Blocked::Busy`.
 - `PickMode::Code` alone has the "whole object" selection rule (`ViewerApp::pick`).
-
-Both milestones touch these few lines of `mod.rs`: the second one to be merged will have small conflicts there.
 
 ## Checked in the review
 
