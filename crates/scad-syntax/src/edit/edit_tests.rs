@@ -465,6 +465,24 @@ fn wrapping_what_is_under_a_call() {
 }
 
 #[test]
+fn wrapping_a_statement_in_calls() {
+    let calls = "translate([0, 0, 1]) linear_extrude(5)";
+    for (source, expected) in [
+        ("square(2);", "@ square(2);"),
+        ("#square(2);", "#@ square(2);"),
+        ("! square(2);", "! @ square(2);"),
+        ("if (a) { square(2); }", "@ if (a) { square(2); }"),
+    ] {
+        assert_eq!(
+            applied(source, wrap_in_calls(source, at(source, source), calls)),
+            expected.replace('@', calls)
+        );
+    }
+    let source = "square(2);";
+    assert!(wrap_in_calls(source, at(source, source), "linear_extrude(").is_err());
+}
+
+#[test]
 fn only_statements_of_one_block_are_combined() {
     let source = "cube(1);\nif (a) sphere(1); else cylinder(1);\n";
     let cube = at(source, "cube(1);");

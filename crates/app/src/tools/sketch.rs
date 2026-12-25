@@ -318,6 +318,7 @@ impl Tool for Sketch {
     }
 
     fn availability(&self, target: &Target<'_>) -> Result<(), String> {
+        target.solid()?;
         self.face(target).map_or(Ok(()), |sheet| sheet.map(|_| ()))
     }
 

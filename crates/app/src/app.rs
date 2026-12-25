@@ -112,10 +112,12 @@ struct Document {
     followed: Option<Followed>,
     /// The exportable solid, when the result is 3D.
     solid: Option<Mesh>,
-    /// Color of each triangle of `solid` (outermost `color()`), empty when
+    /// The filled drawing, when the result is 2D.
+    flat: Option<Mesh>,
+    /// Color of each triangle of the model (outermost `color()`), empty when
     /// nothing is colored: written to 3MF exports.
     colors: Vec<Option<[f64; 4]>>,
-    /// Which code produced each triangle of `solid` (`.scad` only).
+    /// Which code produced each triangle of the model (`.scad` only).
     provenance: Option<Provenance>,
     /// The picked code, highlighted in the viewport.
     selection: Option<Selection>,
@@ -147,6 +149,7 @@ impl Document {
             failed: false,
             followed: None,
             solid: None,
+            flat: None,
             colors: Vec::new(),
             provenance: None,
             selection: None,
@@ -157,6 +160,11 @@ impl Document {
             framed: false,
             timings: None,
         }
+    }
+
+    /// What clicks select: the solid, or the filled 2D drawing.
+    fn model(&self) -> Option<&Mesh> {
+        self.solid.as_ref().or(self.flat.as_ref())
     }
 }
 
@@ -509,15 +517,13 @@ impl ViewerApp {
             Shape::Solid(mesh) if !mesh.is_empty() => Some(mesh.clone()),
             _ => None,
         };
-        doc.colors = if doc.solid.is_some() {
-            output.triangle_colors()
-        } else {
-            Vec::new()
+        doc.flat = match &output.shape {
+            Shape::Planar { fill, .. } if !fill.is_empty() => Some(fill.clone()),
+            _ => None,
         };
-        let older = std::mem::replace(
-            &mut doc.provenance,
-            result.provenance.filter(|_| doc.solid.is_some()),
-        );
+        doc.colors = output.triangle_colors();
+        let has_model = doc.model().is_some();
+        let older = std::mem::replace(&mut doc.provenance, result.provenance.filter(|_| has_model));
         doc.generation = result.generation;
         // What was selected is found again in the new model, following its code
         // through what changed in the text.
@@ -539,8 +545,10 @@ impl ViewerApp {
             let continuation = |instance: u32| {
                 beside.or_else(|| provenance.continuation(older, instance, &doc.path, &edits))
             };
-            if followed.as_ref().is_some_and(|f| f.statement.is_none()) {
-                // The faces and edges it was about are gone.
+            let gone = followed.as_ref().is_some_and(|f| f.statement.is_none());
+            if gone || doc.solid.is_none() {
+                // The faces and edges it was about are gone; a 2D drawing has
+                // none.
                 self.elements.model_changed();
             } else {
                 self.elements.model_updated(continuation);
@@ -655,8 +663,7 @@ impl ViewerApp {
             return;
         };
         let hit = doc
-            .solid
-            .as_ref()
+            .model()
             .and_then(|mesh| mesh.raycast(ray.origin, ray.direction));
         let Some(hit) = hit else {
             if !extend && doc.selection.take().is_some() {
@@ -748,7 +755,8 @@ impl ViewerApp {
             return;
         };
         let second = doc.second.as_ref().map(|s| s.current().source);
-        let highlight = match (&mut doc.selection, &doc.provenance, &doc.solid) {
+        let model = doc.solid.as_ref().or(doc.flat.as_ref());
+        let highlight = match (&mut doc.selection, &doc.provenance, model) {
             (Some(selection), Some(provenance), Some(model)) => {
                 let mut sources = vec![selection.current().source];
                 sources.extend(second);
@@ -1408,7 +1416,7 @@ impl ViewerApp {
                     event = SelectionEvent::Clear;
                 }
             }
-        } else if doc.kind == DocumentKind::Scad && doc.solid.is_some() {
+        } else if doc.kind == DocumentKind::Scad && doc.model().is_some() {
             ui.add_space(12.0);
             ui.separator();
             event = selection::selection_ui(ui, doc.selection.as_ref());
@@ -1945,7 +1953,7 @@ fn view_of<'a>(document: Option<&'a Document>, elements: &'a Elements) -> ViewRe
         text: editor.text(),
         revision: editor.revision(),
         generation: doc.generation,
-        model: doc.solid.as_ref(),
+        model: doc.model(),
         provenance: doc.provenance.as_ref(),
         selection: doc.selection.as_ref(),
         second: doc.second.as_ref(),

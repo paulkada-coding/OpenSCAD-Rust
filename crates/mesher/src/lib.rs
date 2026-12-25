@@ -17,6 +17,7 @@
 mod dxf;
 mod eval;
 mod extrude;
+mod flat;
 mod fragments;
 mod import;
 mod planar;
@@ -34,7 +35,7 @@ use std::sync::atomic::AtomicBool;
 use geometry::Mesh;
 use geometry::csg::{Node, SourceRef};
 use geometry::glam::DVec2;
-use geometry::instance::{Instance, Occurrence};
+use geometry::instance::{Drawing, Instance, Occurrence};
 
 use crate::eval::{Evaluator, Geom};
 
@@ -116,9 +117,11 @@ pub struct RenderOutput {
     pub highlighted: Vec<Shape>,
     /// Subtrees marked `%`: shown transparent, excluded from `shape`.
     pub background: Vec<Shape>,
-    /// For each triangle of `shape` (when solid), the index into `sources`
-    /// of the primitive it comes from, or `u32::MAX` when unknown. May be
-    /// empty when source tracking is unavailable.
+    /// For each triangle of `shape` (of `fill` for 2D results), the index into
+    /// `sources` of the primitive it comes from, or `u32::MAX` when unknown.
+    /// May be empty when source tracking is unavailable. In 2D the triangles
+    /// do not follow the borders between united objects: each one belongs to
+    /// the object that has its center.
     pub triangle_sources: Vec<u32>,
     /// Source locations referenced by `triangle_sources`. The same location
     /// can appear more than once, reached through different module calls.
@@ -134,11 +137,14 @@ pub struct RenderOutput {
     /// Parallel to `triangle_sources`: the index into `instances` of the
     /// object each triangle belongs to, or `u32::MAX` when unknown.
     pub triangle_instances: Vec<u32>,
-    /// Every 3D object evaluated, one per copy: `sources` tells the code,
+    /// Every object evaluated, one per copy: `sources` tells the code,
     /// this also tells which iteration of a loop, where it is and what shape
     /// it has. Includes objects without triangles of their own in `shape`
-    /// (covered by others, consumed by `hull()`, marked `%`).
+    /// (covered by others, consumed by `hull()`, marked `%`). The 2D objects
+    /// inside an extrusion are not listed: the extrusion is.
     pub instances: Vec<Instance>,
+    /// Every 2D shape with numbers of its own, also inside extrusions.
+    pub drawings: Vec<Drawing>,
     /// Every statement evaluated, once per evaluation: tells how many times
     /// some code was run, and where each copy is. Instances refer to it.
     pub occurrences: Vec<Occurrence>,
@@ -157,7 +163,7 @@ pub struct RenderOutput {
 }
 
 impl RenderOutput {
-    /// For each triangle of `shape` (when solid), the color of the
+    /// For each triangle of `shape`, the color of the
     /// outermost `color()` around the code that made it (see
     /// [`RenderOutput::source_colors`]); empty when no triangle is colored.
     /// Faces cut by an uncolored operand of `difference()` stay uncolored
@@ -263,6 +269,7 @@ fn render_inner(
         }
     }
     out.instances = std::mem::take(&mut ev.instances);
+    out.drawings = std::mem::take(&mut ev.drawings);
     out.occurrences = std::mem::take(&mut ev.occurrences);
     out.sources = std::mem::take(&mut ev.sources);
     out.source_paths = std::mem::take(&mut ev.source_paths);
@@ -318,12 +325,17 @@ fn to_shape(ev: &mut Evaluator, g: Geom, track: bool) -> Result<(Shape, Vec<u32>
         }
         Geom::Planar(p) => {
             let fill = p.fill_mesh();
+            let instances = if track {
+                flat::owners(&fill, &ev.pieces, &ev.instances)
+            } else {
+                Vec::new()
+            };
             (
                 Shape::Planar {
                     outlines: p.contours,
                     fill,
                 },
-                Vec::new(),
+                instances,
             )
         }
     })

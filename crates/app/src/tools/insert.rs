@@ -82,8 +82,8 @@ impl Tool for Insert {
         true
     }
 
-    fn availability(&self, _target: &Target<'_>) -> Result<(), String> {
-        Ok(())
+    fn availability(&self, target: &Target<'_>) -> Result<(), String> {
+        target.solid()
     }
 
     fn panel(&mut self, ui: &mut egui::Ui, _target: &Target<'_>) -> bool {

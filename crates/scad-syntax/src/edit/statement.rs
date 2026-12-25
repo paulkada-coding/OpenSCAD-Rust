@@ -811,7 +811,7 @@ pub(super) fn has_root_modifier(node: &SyntaxNode) -> bool {
 }
 
 /// Offset of the name of the module, after the modifier characters.
-fn after_modifiers(node: &SyntaxNode) -> usize {
+pub(super) fn after_modifiers(node: &SyntaxNode) -> usize {
     own_tokens(node)
         .find(|t| !matches!(t.kind(), BANG | HASH | PERCENT | STAR))
         .map_or(node.text_range().start(), |t| t.text_range().start())

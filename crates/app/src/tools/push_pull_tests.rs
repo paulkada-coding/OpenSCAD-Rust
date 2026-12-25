@@ -90,6 +90,7 @@ impl Model {
             code: Some(Code {
                 path: Path::new(FILE),
                 text: &self.text,
+                model: &self.mesh,
                 provenance: &self.provenance,
             }),
         })

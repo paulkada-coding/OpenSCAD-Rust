@@ -42,6 +42,8 @@ pub struct Object {
     copies: Vec<Mesh>,
     /// The copy that was clicked.
     picked: usize,
+    /// It is part of a 2D drawing.
+    flat: bool,
 }
 
 /// Which directions the numbers and the handles of a tool follow.
@@ -131,6 +133,7 @@ impl Object {
             own: inside(&["translate", "color", "rotate", "mirror"]).ok_or(missing)?,
             copies: copies.into_iter().map(Mesh::from_triangle_soup).collect(),
             picked,
+            flat: provenance.is_flat(),
         };
         let flat = |frame: &Frame| !frame.placements.iter().all(math::is_invertible);
         if [&object.whole, &object.placed, &object.own]
@@ -190,6 +193,17 @@ impl Object {
         let change = math::matrix_of(transform);
         let motion = |placement: &DMat4| *placement * change * placement.inverse();
         frame.placements.iter().map(motion).collect()
+    }
+
+    /// Whether `transform` would take a part of a 2D drawing out of its plane,
+    /// where OpenSCAD does not follow it.
+    pub fn leaves_plane(&self, frame: &Frame, transform: &Transform) -> bool {
+        let stays = |motion: &DMat4| {
+            [DVec3::ZERO, DVec3::X, DVec3::Y]
+                .iter()
+                .all(|p| motion.transform_point3(*p).z.abs() < 1e-6)
+        };
+        self.flat && !self.motions(frame, transform).iter().all(stays)
     }
 
     /// The triangles of all the copies after they have moved.

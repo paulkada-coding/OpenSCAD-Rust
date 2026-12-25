@@ -3,7 +3,9 @@
 
 use rowan::TextRange;
 
-use super::statement::{BooleanOp, has_root_modifier, insertion_after, wrap_in_boolean};
+use super::statement::{
+    BooleanOp, after_modifiers, has_root_modifier, insertion_after, wrap_in_boolean,
+};
 use super::text::{Document, call_name, is_instantiation, module_definition, own_tokens};
 use super::{EditError, TextEdit};
 use crate::SyntaxKind::*;
@@ -50,8 +52,7 @@ pub fn wrap_children(
 ) -> Result<Vec<TextEdit>, EditError> {
     let doc = Document::open(source)?;
     let node = doc.instantiation(statement)?;
-    // The calls must be complete once something is under them.
-    doc.snippet(&format!("{calls} cube();"), "")?;
+    check_calls(&doc, calls)?;
     let child = node
         .children()
         .find(|n| n.kind() == BLOCK || is_instantiation(n))
@@ -60,6 +61,28 @@ pub fn wrap_children(
         child.text_range().start().into(),
         format!("{calls} "),
     )])
+}
+
+/// Writes calls around a statement: `linear_extrude(5) square(2);`. Its
+/// modifier characters go to the first of them, since what they show is now the
+/// result.
+pub fn wrap_in_calls(
+    source: &str,
+    statement: TextRange,
+    calls: &str,
+) -> Result<Vec<TextEdit>, EditError> {
+    let doc = Document::open(source)?;
+    let node = doc.instantiation(statement)?;
+    check_calls(&doc, calls)?;
+    Ok(vec![TextEdit::insert(
+        after_modifiers(&node),
+        format!("{calls} "),
+    )])
+}
+
+/// The calls must be complete once something is under them.
+fn check_calls(doc: &Document<'_>, calls: &str) -> Result<(), EditError> {
+    doc.snippet(&format!("{calls} cube();"), "").map(|_| ())
 }
 
 /// The block of a call of the built-in boolean operation.

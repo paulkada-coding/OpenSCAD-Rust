@@ -76,10 +76,42 @@ pub enum InstanceShape {
         angle: f64,
         start: f64,
     },
-    /// Anything else (polyhedra, imported files), and the results of
+    /// Anything else (polyhedra, imported files, 2D objects), and the results of
     /// operations that replace their children's shape (`hull()`,
     /// `minkowski()`).
     Other,
+}
+
+/// One evaluated copy of a `square()`, `circle()` or `polygon()`, wherever it
+/// is used: on its own, or in an extrusion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawing {
+    /// Its place in the mesher's list of [`Occurrence`]s.
+    pub occurrence: u32,
+    /// From the shape's own coordinates to the model's. In an extrusion, to
+    /// where the shape would be without it: for `linear_extrude()`, on the
+    /// plane from which the height is measured.
+    pub placement: DMat4,
+    /// The shape, before `placement`.
+    pub shape: DrawingShape,
+    /// Whether a `resize()` around it decides its final size.
+    pub resized: bool,
+}
+
+/// What a [`Drawing`] is, in its own coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DrawingShape {
+    /// From the origin to `size`, or around the origin when `center`.
+    Square {
+        size: DVec2,
+        center: bool,
+    },
+    Circle {
+        r: f64,
+    },
+    Polygon {
+        points: Vec<DVec2>,
+    },
 }
 
 /// A side of an [`InstanceShape`].

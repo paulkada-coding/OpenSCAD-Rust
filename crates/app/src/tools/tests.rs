@@ -18,13 +18,14 @@ use crate::history::History;
 
 const FILE: &str = "model.scad";
 
-struct Rendered {
-    text: String,
-    model: Option<Mesh>,
-    provenance: Option<Provenance>,
+pub(super) struct Rendered {
+    pub text: String,
+    /// The solid, or the filled 2D drawing.
+    pub model: Option<Mesh>,
+    pub provenance: Option<Provenance>,
 }
 
-fn render(text: &str) -> Rendered {
+pub(super) fn render(text: &str) -> Rendered {
     let mut evaluator = Evaluator::new(EvalOptions::default());
     let (nodes, error) = evaluator.run(Path::new(FILE), text);
     assert!(error.is_none(), "{text}");
@@ -33,14 +34,14 @@ fn render(text: &str) -> Rendered {
     Rendered {
         text: text.to_owned(),
         model: match output.shape {
-            Shape::Solid(mesh) => Some(mesh),
-            _ => None,
+            Shape::Solid(mesh) | Shape::Planar { fill: mesh, .. } => Some(mesh),
+            Shape::Empty => None,
         },
         provenance,
     }
 }
 
-fn range_of(text: &str, code: &str) -> TextRange {
+pub(super) fn range_of(text: &str, code: &str) -> TextRange {
     let start = text.find(code).expect("code in the text");
     TextRange::new(
         u32::try_from(start).expect("offset").into(),
@@ -49,7 +50,7 @@ fn range_of(text: &str, code: &str) -> TextRange {
 }
 
 impl Rendered {
-    fn object_at(&self, range: TextRange) -> Result<Object, String> {
+    pub fn object_at(&self, range: TextRange) -> Result<Object, String> {
         let provenance = self.provenance.as_ref().expect("provenance");
         let selection = provenance
             .select_statement(Path::new(FILE), range)
@@ -58,7 +59,7 @@ impl Rendered {
         Object::new(Path::new(FILE), &self.text, model, provenance, &selection)
     }
 
-    fn object(&self, code: &str) -> Result<Object, String> {
+    pub fn object(&self, code: &str) -> Result<Object, String> {
         self.object_at(range_of(&self.text, code))
     }
 
@@ -125,7 +126,7 @@ fn run(before: &str, code: &str, tool: &dyn Tool) -> Outcome {
 }
 
 /// Same points and same volume, however the faces are divided in triangles.
-fn assert_same(found: &Mesh, expected: &Mesh, what: &str) {
+pub(super) fn assert_same(found: &Mesh, expected: &Mesh, what: &str) {
     const NEAR: f64 = 1e-4;
     let near = |a: &Mesh, b: &Mesh| {
         a.vertices
@@ -227,6 +228,37 @@ fn inside_something_stretched() {
             assert!(rotate.handles(&target).is_empty());
             assert_eq!(rotate.preview(&target), None);
         }
+    }
+}
+
+#[test]
+fn drawings_move_in_their_plane() {
+    let before = "difference() {\n  square(20);\n  translate([5, 5]) circle(d = 4);\n}\n";
+    let hole = "translate([5, 5]) circle(d = 4);";
+    let step = Move::by(Axes::World, [3.0, 2.0, 0.0]);
+    assert_eq!(
+        run(before, hole, &step).after.text,
+        before.replace("[5, 5]", "[8, 7]")
+    );
+    check("square([1, 2]);", "square([1, 2]);", &step);
+    let turn = Rotate::by(Axes::World, 2, 30.0);
+    check("square([1, 2]);", "square([1, 2]);", &turn);
+
+    let rendered = render(before);
+    let object = rendered.object(hole);
+    let target = Target {
+        object: &object,
+        second: &NOTHING,
+        elements: None,
+        code: None,
+    };
+    let out: [&dyn Tool; 3] = [
+        &Move::by(Axes::World, [0.0, 0.0, 1.0]),
+        &Rotate::by(Axes::World, 0, 30.0),
+        &Duplicate::at([0.0, 0.0, 5.0]),
+    ];
+    for tool in out {
+        assert_eq!(tool.edit(&target, before), Err(OUT_OF_PLANE.to_owned()));
     }
 }
 

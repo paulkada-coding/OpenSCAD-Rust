@@ -12,6 +12,9 @@
 mod combine;
 mod delete;
 mod duplicate;
+mod extrude;
+#[cfg(test)]
+mod extrude_tests;
 mod fillet;
 mod gizmo;
 mod insert;
@@ -54,6 +57,7 @@ fn all() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(insert::Insert::default()),
         Box::new(sketch::Sketch::default()),
+        Box::new(extrude::Extrude::default()),
         Box::new(move_tool::Move::default()),
         Box::new(rotate::Rotate::default()),
         Box::new(scale::Scale::default()),
@@ -85,10 +89,22 @@ struct Code<'a> {
     /// The open file.
     path: &'a Path,
     text: &'a str,
+    model: &'a Mesh,
     provenance: &'a Provenance,
 }
 
+const FLAT: &str = "The model is a 2D drawing: extrude it first.";
+
 impl<'a> Target<'a> {
+    /// The error is for the tools that work on solids only, when the model is a
+    /// 2D drawing: OpenSCAD does not mix the two.
+    fn solid(&self) -> Result<(), String> {
+        match &self.code {
+            Some(code) if code.provenance.is_flat() => Err(FLAT.into()),
+            _ => Ok(()),
+        }
+    }
+
     fn object(&self) -> Result<&'a Object, String> {
         self.object.as_ref().map_err(Clone::clone)
     }
@@ -289,6 +305,7 @@ pub struct View<'a> {
     pub revision: u64,
     /// Changes when the model is replaced.
     pub generation: u64,
+    /// The solid, or the filled 2D drawing.
     pub model: Option<&'a Mesh>,
     pub provenance: Option<&'a Provenance>,
     pub selection: Option<&'a Selection>,
@@ -339,6 +356,7 @@ impl Cached {
                 Some(Code {
                     path: v.path,
                     text: v.text,
+                    model: v.model?,
                     provenance: v.provenance?,
                 })
             }),
@@ -483,7 +501,7 @@ impl Tools {
         }
         let object_of = |selection: Option<&Selection>, missing: &str| {
             let (Some(model), Some(provenance)) = (view.model, view.provenance) else {
-                return Err("There is no 3D object to change.".to_owned());
+                return Err("There is no object to change.".to_owned());
             };
             let selection = selection.ok_or(missing)?;
             Object::new(view.path, view.text, model, provenance, selection)
@@ -833,6 +851,8 @@ fn sharp_edges(mesh: &Mesh) -> Vec<[DVec3; 2]> {
 
 const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
 const NO_PLACE: &str = "The object cannot be moved here.";
+const OUT_OF_PLANE: &str =
+    "A 2D drawing stays on the plane Z = 0. Extrude it to move or turn it in space.";
 const STRETCHED: &str =
     "The object is inside something stretched: it can be turned only around its own axes.";
 
@@ -844,6 +864,9 @@ fn transformed(
     text: &str,
     verb: &str,
 ) -> Result<Change, String> {
+    if object.leaves_plane(frame, transform) {
+        return Err(OUT_OF_PLANE.into());
+    }
     let edits =
         transform_statement(text, frame.statement, transform).map_err(|err| err.to_string())?;
     // A call written before the statement becomes the object.

@@ -29,7 +29,7 @@ use crate::SyntaxKind::{self, *};
 use crate::{SyntaxElement, SyntaxError, SyntaxNode, parse};
 
 pub use argument::{ArgumentInfo, ArgumentKind, Slot, change_argument, find_argument};
-pub use attach::{attach_to_statement, wrap_children};
+pub use attach::{attach_to_statement, wrap_children, wrap_in_calls};
 pub use locate::{
     NestedCall, last_object_in, last_statement, nested_calls, statement_after, statement_around,
     text_change,
