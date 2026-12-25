@@ -12,6 +12,7 @@
 mod combine;
 mod delete;
 mod duplicate;
+mod fillet;
 mod gizmo;
 mod insert;
 mod math;
@@ -57,6 +58,7 @@ fn all() -> Vec<Box<dyn Tool>> {
         Box::new(duplicate::Duplicate::default()),
         Box::new(combine::Combine::default()),
         Box::new(push_pull::PushPull::default()),
+        Box::new(fillet::Fillet::default()),
         Box::new(delete::Delete),
     ]
 }

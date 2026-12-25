@@ -43,6 +43,13 @@ fn rounded(v: DVec3) -> [f64; 3] {
         .map(|x| (x * DECIMALS).round() / DECIMALS + 0.0)
 }
 
+/// How many times larger objects are in the model than inside a placement that
+/// keeps shapes; `None` for the others.
+pub fn scale_of(placement: &DMat4) -> Option<f64> {
+    let m = linear(placement).filter(keeps_shapes)?;
+    Some(m.x_axis.length())
+}
+
 /// A movement of the model, in the coordinates of a placement.
 pub fn movement_inside(placement: &DMat4, movement: DVec3) -> Option<[f64; 3]> {
     Some(rounded(linear(placement)?.inverse() * movement))

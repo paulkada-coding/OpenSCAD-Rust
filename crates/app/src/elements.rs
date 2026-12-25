@@ -522,7 +522,6 @@ fn vector(v: DVec3) -> String {
 
 /// The selected faces or edges, as the tools see them.
 #[derive(Clone, Copy)]
-#[allow(dead_code, reason = "for D5 and D7")]
 pub struct Picked<'a> {
     /// Faces or edges.
     pub mode: PickMode,

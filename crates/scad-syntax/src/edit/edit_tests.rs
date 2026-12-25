@@ -411,6 +411,60 @@ fn combining_on_one_line_and_with_modifiers() {
 }
 
 #[test]
+fn attaching_to_an_operation() {
+    use BooleanOp::{Difference, Union};
+    let attached = |source: &str, code: &str, op: BooleanOp| {
+        applied(
+            source,
+            attach_to_statement(source, at(source, code), op, &["a();", "b();"]),
+        )
+    };
+    // A new operation, unless there is one.
+    let wrapped = "difference() {\n    cube(1);\n    a();\n    b();\n}\n";
+    assert_eq!(attached("cube(1);\n", "cube(1);", Difference), wrapped);
+    let longer = "difference() {\n    cube(1);\n    a();\n    b();\n    a();\n    b();\n}\n";
+    assert_eq!(attached(wrapped, wrapped.trim_end(), Difference), longer);
+    assert_eq!(attached(wrapped, "cube(1);", Difference), longer);
+    // What is taken away is not what the operation applies to.
+    assert_eq!(
+        attached(wrapped, "a();", Difference)
+            .matches("difference()")
+            .count(),
+        2
+    );
+    assert!(attached(wrapped, "cube(1);", Union).contains("union() {"));
+    let union = "union() { cube(1); sphere(1); }";
+    let more = attached(union, "sphere(1);", Union);
+    assert_eq!(more.matches("union()").count(), 1, "{more}");
+    // `%` takes the object out of the operation.
+    let ghost = "difference() { %cube(1); sphere(1); }";
+    assert_eq!(
+        attached(ghost, "%cube(1);", Difference)
+            .matches("difference()")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn wrapping_what_is_under_a_call() {
+    let wrapped = |source: &str| wrap_children(source, at(source, source), "offset(r = 1)");
+    assert_eq!(
+        applied(
+            "linear_extrude(5) square(2);",
+            wrapped("linear_extrude(5) square(2);")
+        ),
+        "linear_extrude(5) offset(r = 1) square(2);"
+    );
+    let block = "linear_extrude(5) { square(2); circle(1); }";
+    assert_eq!(
+        applied(block, wrapped(block)),
+        "linear_extrude(5) offset(r = 1) { square(2); circle(1); }"
+    );
+    assert_refused(wrapped("cube(1);"), "nothing under");
+}
+
+#[test]
 fn only_statements_of_one_block_are_combined() {
     let source = "cube(1);\nif (a) sphere(1); else cylinder(1);\n";
     let cube = at(source, "cube(1);");

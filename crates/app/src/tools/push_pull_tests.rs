@@ -23,14 +23,14 @@ const FILE: &str = "model.scad";
 const NEAR: f64 = 1e-4;
 const REVISION: u64 = 7;
 
-struct Model {
-    text: String,
-    mesh: Mesh,
-    provenance: Provenance,
-    topology: Topology,
+pub(super) struct Model {
+    pub text: String,
+    pub mesh: Mesh,
+    pub provenance: Provenance,
+    pub topology: Topology,
 }
 
-fn model(text: &str) -> Model {
+pub(super) fn model(text: &str) -> Model {
     let mut evaluator = Evaluator::new(EvalOptions::default());
     let (nodes, error) = evaluator.run(Path::new(FILE), text);
     assert!(error.is_none(), "{text}");
@@ -65,9 +65,18 @@ impl Model {
     }
 
     fn with_target<T>(&self, selected: &[usize], run: impl FnOnce(&Target<'_>) -> T) -> T {
+        self.with_elements(PickMode::Face, selected, run)
+    }
+
+    pub fn with_elements<T>(
+        &self,
+        mode: PickMode,
+        selected: &[usize],
+        run: impl FnOnce(&Target<'_>) -> T,
+    ) -> T {
         let object: Result<Object, String> = Err(String::new());
         let picked = Picked {
-            mode: PickMode::Face,
+            mode,
             mesh: &self.mesh,
             objects: Some(self.provenance.triangle_labels()),
             topology: &self.topology,
