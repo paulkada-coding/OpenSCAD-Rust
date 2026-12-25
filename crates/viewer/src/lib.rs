@@ -5,22 +5,28 @@
 //! the same widget runs in the desktop app (`eframe` native) and in a web
 //! page (`eframe` on WebAssembly, see the `web-viewer` crate).
 
-use egui::{PointerButton, Rect, Sense, pos2};
+use egui::{PointerButton, Pos2, Rect, Sense, pos2, vec2};
 use egui_wgpu::wgpu;
 use geometry::Mesh;
 use geometry::glam::DVec3;
 use render::{LayerMesh, OrbitCamera, Projection, Scene, SceneStyle, ViewPreset};
 
+pub use geometry::pick::PickRay;
 pub use render;
 
 const ORBIT_SPEED: f32 = 0.008; // radians per point
 const ZOOM_SPEED: f32 = 0.0015; // per scrolled point
 
-/// A click on the viewport, as a ray in world coordinates.
-#[derive(Debug, Clone, Copy)]
-pub struct PickRay {
-    pub origin: DVec3,
-    pub direction: DVec3,
+/// What the mouse is doing on the viewport.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ViewportResponse {
+    /// The model area was clicked: the ray under the pointer.
+    pub click: Option<PickRay>,
+    /// The pointer is over the viewport and not moving the camera: the ray
+    /// under it, given on every frame.
+    pub hover: Option<PickRay>,
+    /// Shift is held down.
+    pub shift: bool,
 }
 
 pub struct Viewport {
@@ -28,6 +34,8 @@ pub struct Viewport {
     camera: OrbitCamera,
     texture_id: Option<egui::TextureId>,
     rendered_size: [u32; 2],
+    /// Where the viewport was last shown.
+    rect: Rect,
     dirty: bool,
 }
 
@@ -38,6 +46,7 @@ impl Viewport {
             camera: OrbitCamera::default(),
             texture_id: None,
             rendered_size: [0, 0],
+            rect: Rect::ZERO,
             dirty: true,
         }
     }
@@ -55,6 +64,56 @@ impl Viewport {
     pub fn set_selection(&mut self, device: &wgpu::Device, mesh: Option<&Mesh>) {
         self.scene.set_selection(device, mesh);
         self.dirty = true;
+    }
+
+    /// Highlights lines on the model as selected; an empty slice clears them.
+    pub fn set_selection_lines(&mut self, device: &wgpu::Device, segments: &[[DVec3; 2]]) {
+        self.scene.set_selection_lines(device, segments);
+        self.dirty = true;
+    }
+
+    /// Lightly highlights what is under the mouse: triangles, and lines on
+    /// the model.
+    pub fn set_hover(
+        &mut self,
+        device: &wgpu::Device,
+        mesh: Option<&Mesh>,
+        segments: &[[DVec3; 2]],
+    ) {
+        self.scene.set_hover(device, mesh, segments);
+        self.dirty = true;
+    }
+
+    /// Where a point of the world appears on the screen (possibly beside the
+    /// viewport), as it was last shown; `None` behind the viewer.
+    pub fn project(&self, point: DVec3) -> Option<Pos2> {
+        let size = self.rect.size();
+        let [x, y] = self.scene.project(&self.camera, size.into(), point)?;
+        Some(self.rect.min + vec2(x, y))
+    }
+
+    fn pick_ray(&self, pos: Pos2) -> PickRay {
+        let (rect, camera) = (self.rect, &self.camera);
+        let (origin, direction) =
+            self.scene
+                .pick_ray(camera, rect.size().into(), (pos - rect.min).into());
+        let direction = direction.as_dvec3().normalize_or_zero();
+        let height = f64::from(rect.height().max(1.0));
+        let (point_size, point_growth) = match camera.projection {
+            Projection::Orthographic => (f64::from(camera.view_height()) / height, 0.0),
+            Projection::Perspective => {
+                // The view is flat: depth is measured along its axis.
+                let depth = direction.dot(camera.forward().as_dvec3());
+                let half_view = (f64::from(camera.fov_y) * 0.5).tan();
+                (0.0, 2.0 * half_view / height * depth)
+            }
+        };
+        PickRay {
+            origin: origin.as_dvec3(),
+            direction,
+            point_size,
+            point_growth,
+        }
     }
 
     pub fn clear(&mut self, device: &wgpu::Device) {
@@ -94,28 +153,28 @@ impl Viewport {
         self.dirty = true;
     }
 
-    /// Shows the scene and handles the mouse; returns the ray under the
-    /// pointer when the model area was clicked.
+    /// Shows the scene and handles the mouse; returns the rays under the
+    /// pointer, for picking.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         render_state: &egui_wgpu::RenderState,
-    ) -> Option<PickRay> {
+    ) -> ViewportResponse {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.rect = rect;
         self.handle_input(ui, &response, rect);
-        let pick = response
-            .clicked_by(PointerButton::Primary)
-            .then(|| response.interact_pointer_pos())
-            .flatten()
-            .map(|pos| {
-                let (origin, direction) =
-                    self.scene
-                        .pick_ray(&self.camera, rect.size().into(), (pos - rect.min).into());
-                PickRay {
-                    origin: origin.as_dvec3(),
-                    direction: direction.as_dvec3(),
-                }
-            });
+        let picked = ViewportResponse {
+            click: response
+                .clicked_by(PointerButton::Primary)
+                .then(|| response.interact_pointer_pos())
+                .flatten()
+                .map(|pos| self.pick_ray(pos)),
+            hover: response
+                .hover_pos()
+                .filter(|_| !response.dragged())
+                .map(|pos| self.pick_ray(pos)),
+            shift: ui.input(|i| i.modifiers.shift),
+        };
 
         let ppp = ui.ctx().pixels_per_point();
         let size = [
@@ -123,8 +182,9 @@ impl Viewport {
             (rect.height() * ppp).round() as u32,
         ];
         if size[0] == 0 || size[1] == 0 {
-            return pick;
+            return picked;
         }
+        self.scene.set_pixels_per_point(ppp);
 
         // The scene is re-rendered only when something changed; otherwise
         // egui keeps showing the previous image.
@@ -146,7 +206,7 @@ impl Viewport {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(id, rect, uv, egui::Color32::WHITE);
         }
-        pick
+        picked
     }
 
     fn register_texture(&mut self, render_state: &egui_wgpu::RenderState) {

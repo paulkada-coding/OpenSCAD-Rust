@@ -108,6 +108,82 @@ fn selection_is_drawn_over_visible_faces_only() {
 }
 
 #[test]
+fn hover_is_lighter_than_the_selection() {
+    let Some(gpu) = gpu() else { return };
+    let mesh = cube();
+    let mut scene = Scene::new(&gpu.device);
+    scene.set_mesh(&gpu.device, &mesh);
+    let camera = top_camera();
+    let plain = center(&gpu, &mut scene, &camera);
+    let top = faces(&mesh, DVec3::Z);
+    scene.set_selection(&gpu.device, Some(&top));
+    let selected = center(&gpu, &mut scene, &camera);
+    scene.set_selection(&gpu.device, None);
+    scene.set_hover(&gpu.device, Some(&top), &[]);
+    let hovered = center(&gpu, &mut scene, &camera);
+    // Bluer than the model, and redder (paler) than the selection.
+    assert!(hovered[2] > plain[2] + 30, "{plain:?} {hovered:?}");
+    assert!(hovered[0] > selected[0] + 20, "{selected:?} {hovered:?}");
+    scene.set_hover(&gpu.device, None, &[]);
+    assert_eq!(center(&gpu, &mut scene, &camera), plain);
+}
+
+#[test]
+fn highlighted_lines_are_thick_and_hidden_by_the_model() {
+    let Some(gpu) = gpu() else { return };
+    let mesh = cube();
+    let mut scene = Scene::new(&gpu.device);
+    scene.set_mesh(&gpu.device, &mesh);
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        let mut camera = top_camera();
+        camera.projection = projection;
+        scene.set_selection_lines(&gpu.device, &[]);
+        let plain = render::render_image(&gpu, &mut scene, &camera, SIZE, SIZE).expect("render");
+        // Across the top face, in the middle of the image.
+        let on_top = [DVec3::new(-0.4, 0.0, 0.5), DVec3::new(0.4, 0.0, 0.5)];
+        scene.set_selection_lines(&gpu.device, &[on_top]);
+        let image = render::render_image(&gpu, &mut scene, &camera, SIZE, SIZE).expect("render");
+        let blue_rows = (0..SIZE)
+            .filter(|row| {
+                let i = ((row * SIZE + SIZE / 2) * 4) as usize;
+                is_blue([image.pixels[i], image.pixels[i + 1], image.pixels[i + 2]])
+            })
+            .count();
+        assert!((3..=5).contains(&blue_rows), "{projection:?}: {blue_rows}");
+        // The same line under the cube is hidden.
+        let below = on_top.map(|p| p - DVec3::Z);
+        scene.set_selection_lines(&gpu.device, &[below]);
+        let image = render::render_image(&gpu, &mut scene, &camera, SIZE, SIZE).expect("render");
+        assert!(image.pixels == plain.pixels, "{projection:?}");
+    }
+}
+
+#[test]
+fn projection_inverts_picking() {
+    let Some(gpu) = gpu() else { return };
+    let mut scene = Scene::new(&gpu.device);
+    scene.set_mesh(&gpu.device, &cube());
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        let mut camera = top_camera();
+        camera.projection = projection;
+        camera.orbit(0.7, -0.4);
+        let size = [800.0, 600.0];
+        for pos in [[400.0, 300.0], [120.0, 500.0], [799.0, 1.0]] {
+            let (origin, dir) = scene.pick_ray(&camera, size, pos);
+            let point = (origin + dir * camera.distance).as_dvec3();
+            let [x, y] = scene.project(&camera, size, point).expect("visible");
+            assert!(
+                (x - pos[0]).abs() < 0.1 && (y - pos[1]).abs() < 0.1,
+                "{projection:?} {pos:?}: {x} {y}"
+            );
+        }
+    }
+    let camera = top_camera();
+    let behind = (camera.eye() - camera.forward() * 5.0).as_dvec3();
+    assert!(scene.project(&camera, [800.0, 600.0], behind).is_none());
+}
+
+#[test]
 fn pick_ray_hits_what_is_under_the_cursor() {
     // No GPU work: the ray depends only on the camera and the bounds, but
     // a scene needs a device.

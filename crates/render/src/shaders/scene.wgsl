@@ -12,6 +12,9 @@ struct Uniforms {
     back_color: vec4<f32>,
     bg_top: vec4<f32>,
     bg_bottom: vec4<f32>,
+    // xy: size of the image in pixels, z: size of a pixel in world units
+    // (perspective: at distance 1 from the eye), w: pixels per point.
+    screen: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -146,4 +149,62 @@ fn vs_edge(v: LineIn) -> LineOut {
 @fragment
 fn fs_line(in: LineOut) -> @location(0) vec4<f32> {
     return in.color;
+}
+
+// --------------------------------------------------------------- thick lines
+
+// One instance per segment, drawn as a rectangle facing the viewer (GPU
+// lines are always one pixel wide on some platforms).
+struct ThickIn {
+    @location(0) start: vec3<f32>,
+    @location(1) end: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    // In points.
+    @location(3) width: f32,
+};
+
+// Moves a point towards the viewer by some pixels, without changing where it
+// appears, so that the faces next to an edge do not cover half of its line.
+fn pulled(p: vec3<f32>, pixels: f32) -> vec3<f32> {
+    if (u.forward.w > 0.5) {
+        return p - u.forward.xyz * (pixels * u.screen.z);
+    }
+    return p + (u.eye.xyz - p) * min(pixels * u.screen.z, 0.5);
+}
+
+@vertex
+fn vs_thick(v: ThickIn, @builtin(vertex_index) i: u32) -> LineOut {
+    let width = v.width * u.screen.w;
+    var a = u.view_proj * vec4<f32>(pulled(v.start, width), 1.0);
+    var b = u.view_proj * vec4<f32>(pulled(v.end, width), 1.0);
+    var out: LineOut;
+    out.color = v.color;
+    // Cut at the near plane: behind the eye the projection is meaningless.
+    if (a.z < 0.0 && b.z < 0.0) {
+        out.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        return out;
+    }
+    if (a.z < 0.0) {
+        a = mix(a, b, a.z / (a.z - b.z));
+    } else if (b.z < 0.0) {
+        b = mix(b, a, b.z / (b.z - a.z));
+    }
+
+    let half_size = u.screen.xy * 0.5;
+    let delta = (b.xy / b.w - a.xy / a.w) * half_size;
+    let len = length(delta);
+    var along = vec2<f32>(1.0, 0.0);
+    if (len > 1e-4) {
+        along = delta / len;
+    }
+    let across = vec2<f32>(-along.y, along.x);
+
+    // Two triangles: 0 1 2 and 3 4 5, the square ends covering the joints.
+    let at_end = i == 1u || i == 2u || i == 4u;
+    let left = i == 2u || i == 4u || i == 5u;
+    let p = select(a, b, at_end);
+    let offset = (along * select(-1.0, 1.0, at_end) + across * select(-1.0, 1.0, left))
+        * (width * 0.5);
+    out.clip = vec4<f32>(p.xy + offset / half_size * p.w, p.z, p.w);
+    return out;
 }

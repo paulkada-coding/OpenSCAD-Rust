@@ -4,7 +4,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use geometry::Mesh;
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{DVec3, Mat4, Vec2, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 use crate::camera::{OrbitCamera, Projection};
@@ -50,6 +50,12 @@ const FEATURE_EDGE_ANGLE_DEG: f64 = 25.0;
 const EDGE_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.55];
 /// sRGB color of picked triangles: a saturated blue.
 const SELECTION_COLOR: [f32; 3] = [0.20, 0.55, 1.0];
+/// sRGB color and opacity of what is under the mouse: a lighter blue.
+const HOVER_COLOR: [f32; 3] = [0.55, 0.80, 1.0];
+const HOVER_OPACITY: f32 = 0.55;
+/// Width of highlighted edges, in points.
+const SELECTION_LINE_WIDTH: f32 = 4.0;
+const HOVER_LINE_WIDTH: f32 = 3.0;
 
 /// What a mesh represents, which decides how it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +69,8 @@ pub enum LayerKind {
     /// Picked triangles, drawn over the model in a color that stands out
     /// from the yellow model, the green back faces and the red `#`.
     Selection,
+    /// Triangles under the mouse, drawn over the model and the selection.
+    Hover,
 }
 
 impl LayerKind {
@@ -71,6 +79,7 @@ impl LayerKind {
         match self {
             Self::Model => None,
             Self::Selection => Some((SELECTION_COLOR, 1.0)),
+            Self::Hover => Some((HOVER_COLOR, HOVER_OPACITY)),
             // OpenSCAD's highlight color, RGB (255, 81, 81).
             Self::Highlight => Some(([1.0, 81.0 / 255.0, 81.0 / 255.0], 0.5)),
             Self::Background => Some(([0.71, 0.71, 0.71], 0.3)),
@@ -121,6 +130,8 @@ struct Uniforms {
     back_color: [f32; 4],
     bg_top: [f32; 4],
     bg_bottom: [f32; 4],
+    /// Image size in pixels, world size of a pixel, pixels per point.
+    screen: [f32; 4],
 }
 
 #[repr(C)]
@@ -137,6 +148,16 @@ struct MeshVertex {
 struct LineVertex {
     position: [f32; 3],
     color: [f32; 4],
+}
+
+/// One instance per segment of a thick line.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ThickSegment {
+    start: [f32; 3],
+    end: [f32; 3],
+    color: [f32; 4],
+    width: f32,
 }
 
 struct VertexBuffer {
@@ -162,6 +183,7 @@ pub struct Scene {
     translucent_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     edge_pipeline: wgpu::RenderPipeline,
+    thick_pipeline: wgpu::RenderPipeline,
     encode_pipeline: wgpu::RenderPipeline,
     encode_bind_group_layout: wgpu::BindGroupLayout,
     uniform_buffer: wgpu::Buffer,
@@ -170,6 +192,11 @@ pub struct Scene {
     layers: Vec<Layer>,
     /// Picked triangles, drawn over the model.
     selection: Option<Layer>,
+    selection_lines: Option<VertexBuffer>,
+    /// What is under the mouse.
+    hover: Option<Layer>,
+    hover_lines: Option<VertexBuffer>,
+    pixels_per_point: f32,
     grid: Option<VertexBuffer>,
     axes: Option<VertexBuffer>,
     bounds: Option<(Vec3, Vec3)>,
@@ -352,6 +379,25 @@ impl Scene {
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
+        let thick_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<ThickSegment>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32
+            ],
+        })];
+        let thick_pipeline = pipeline(
+            "thick lines",
+            &layout,
+            "vs_thick",
+            "fs_line",
+            &thick_layout,
+            wgpu::PrimitiveTopology::TriangleList,
+            false,
+            wgpu::CompareFunction::LessEqual,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
         let (encode_pipeline, encode_bind_group_layout) = create_encode_pipeline(device);
 
         let mut scene = Self {
@@ -360,6 +406,7 @@ impl Scene {
             translucent_pipeline,
             line_pipeline,
             edge_pipeline,
+            thick_pipeline,
             encode_pipeline,
             encode_bind_group_layout,
             uniform_buffer,
@@ -367,6 +414,10 @@ impl Scene {
             layer_bind_group_layout,
             layers: Vec::new(),
             selection: None,
+            selection_lines: None,
+            hover: None,
+            hover_lines: None,
+            pixels_per_point: 1.0,
             grid: None,
             axes: None,
             bounds: None,
@@ -402,11 +453,19 @@ impl Scene {
         );
     }
 
-    /// Replaces everything shown, clearing the selection. Empty meshes are
+    /// Physical pixels per logical point: scales the highlighted lines.
+    pub fn set_pixels_per_point(&mut self, pixels_per_point: f32) {
+        self.pixels_per_point = pixels_per_point;
+    }
+
+    /// Replaces everything shown, clearing the highlights. Empty meshes are
     /// skipped.
     pub fn set_layers(&mut self, device: &wgpu::Device, layers: &[LayerMesh<'_>]) {
         self.layers.clear();
         self.selection = None;
+        self.selection_lines = None;
+        self.hover = None;
+        self.hover_lines = None;
         let mut bounds = geometry::Aabb::EMPTY;
         for layer in layers {
             let mesh_bounds = layer.mesh.bounds();
@@ -428,16 +487,47 @@ impl Scene {
     /// Highlights some triangles of the model (normally a subset of its
     /// triangles, so they cover it exactly), or clears the highlight.
     pub fn set_selection(&mut self, device: &wgpu::Device, mesh: Option<&Mesh>) {
-        self.selection = mesh.filter(|m| !m.is_empty()).map(|mesh| {
+        self.selection = self.upload_highlight(device, LayerKind::Selection, mesh);
+    }
+
+    /// Highlights lines on the model as selected; an empty slice clears them.
+    pub fn set_selection_lines(&mut self, device: &wgpu::Device, segments: &[[DVec3; 2]]) {
+        self.selection_lines = upload_lines(
+            device,
+            segments,
+            linear(SELECTION_COLOR),
+            SELECTION_LINE_WIDTH,
+        );
+    }
+
+    /// Lightly highlights what is under the mouse: triangles of the model
+    /// and lines on it.
+    pub fn set_hover(
+        &mut self,
+        device: &wgpu::Device,
+        mesh: Option<&Mesh>,
+        segments: &[[DVec3; 2]],
+    ) {
+        self.hover = self.upload_highlight(device, LayerKind::Hover, mesh);
+        self.hover_lines = upload_lines(device, segments, linear(HOVER_COLOR), HOVER_LINE_WIDTH);
+    }
+
+    fn upload_highlight(
+        &self,
+        device: &wgpu::Device,
+        kind: LayerKind,
+        mesh: Option<&Mesh>,
+    ) -> Option<Layer> {
+        mesh.filter(|m| !m.is_empty()).map(|mesh| {
             self.upload_layer(
                 device,
                 &LayerMesh {
-                    kind: LayerKind::Selection,
+                    kind,
                     mesh,
                     colors: None,
                 },
             )
-        });
+        })
     }
 
     /// The ray under a point of the image, for picking: `pos` and `size`
@@ -447,6 +537,21 @@ impl Scene {
         let (w, h) = (size[0].max(1.0), size[1].max(1.0));
         let ndc = Vec2::new(pos[0] / w * 2.0 - 1.0, 1.0 - pos[1] / h * 2.0);
         camera.ray(ndc, w / h, self.scene_radius())
+    }
+
+    /// Where a point of the world appears in the image: the inverse of
+    /// [`Self::pick_ray`], in the same units. `None` for points behind the
+    /// viewer; points beside the image are given too.
+    pub fn project(&self, camera: &OrbitCamera, size: [f32; 2], point: DVec3) -> Option<[f32; 2]> {
+        let (w, h) = (size[0].max(1.0), size[1].max(1.0));
+        let view_proj = camera.projection_matrix(w / h, self.scene_radius()) * camera.view();
+        let clip = view_proj * point.as_vec3().extend(1.0);
+        (clip.w > 0.0 && clip.z >= 0.0).then(|| {
+            [
+                (clip.x / clip.w + 1.0) * 0.5 * w,
+                (1.0 - clip.y / clip.w) * 0.5 * h,
+            ]
+        })
     }
 
     fn upload_layer(&self, device: &wgpu::Device, layer: &LayerMesh<'_>) -> Layer {
@@ -561,9 +666,9 @@ impl Scene {
         queue.write_buffer(
             &self.uniform_buffer,
             0,
-            bytemuck::bytes_of(&self.uniforms(camera, view_proj)),
+            bytemuck::bytes_of(&self.uniforms(camera, view_proj, size)),
         );
-        for layer in self.layers.iter().chain(&self.selection) {
+        for layer in self.layers.iter().chain(&self.selection).chain(&self.hover) {
             queue.write_buffer(
                 &layer.uniform_buffer,
                 0,
@@ -614,7 +719,7 @@ impl Scene {
             }
             // Over the model's own faces (equal depth passes), under the
             // edges so the shape stays readable.
-            if let Some(layer) = &self.selection {
+            for layer in self.selection.iter().chain(&self.hover) {
                 pass.set_pipeline(&self.translucent_pipeline);
                 pass.set_bind_group(1, &layer.bind_group, &[]);
                 pass.set_vertex_buffer(0, layer.triangles.buffer.slice(..));
@@ -638,6 +743,12 @@ impl Scene {
                     pass.set_vertex_buffer(0, lines.buffer.slice(..));
                     pass.draw(0..lines.count, 0..1);
                 }
+            }
+
+            pass.set_pipeline(&self.thick_pipeline);
+            for lines in self.selection_lines.iter().chain(&self.hover_lines) {
+                pass.set_vertex_buffer(0, lines.buffer.slice(..));
+                pass.draw(0..6, 0..lines.count);
             }
 
             // Last, so the grid and the model show through them: first the
@@ -698,7 +809,7 @@ impl Scene {
         extent.max(model) * 1.5
     }
 
-    fn uniforms(&self, camera: &OrbitCamera, view_proj: Mat4) -> Uniforms {
+    fn uniforms(&self, camera: &OrbitCamera, view_proj: Mat4, size: [u32; 2]) -> Uniforms {
         let (forward, up, right) = (camera.forward(), camera.up(), camera.right());
         // Lights move with the camera so the model is always well lit.
         let key = (-forward * 0.6 + up - right * 0.55).normalize();
@@ -707,6 +818,13 @@ impl Scene {
             1.0
         } else {
             0.0
+        };
+        // World size of a pixel: at the target (orthographic), or at
+        // distance 1.
+        let height = size[1] as f32;
+        let pixel = match camera.projection {
+            Projection::Orthographic => camera.view_height() / height,
+            Projection::Perspective => 2.0 * (camera.fov_y * 0.5).tan() / height,
         };
         let style = &self.style;
         Uniforms {
@@ -719,6 +837,7 @@ impl Scene {
             back_color: linear(style.back_face_color),
             bg_top: linear(style.background_top),
             bg_bottom: linear(style.background_bottom),
+            screen: [size[0] as f32, height, pixel, self.pixels_per_point],
         }
     }
 }
@@ -756,6 +875,24 @@ fn create_vertex_buffer<T: Pod>(device: &wgpu::Device, label: &str, data: &[T]) 
         }),
         count: data.len() as u32,
     }
+}
+
+fn upload_lines(
+    device: &wgpu::Device,
+    segments: &[[DVec3; 2]],
+    color: [f32; 4],
+    width: f32,
+) -> Option<VertexBuffer> {
+    let instances: Vec<ThickSegment> = segments
+        .iter()
+        .map(|[start, end]| ThickSegment {
+            start: start.as_vec3().to_array(),
+            end: end.as_vec3().to_array(),
+            color,
+            width,
+        })
+        .collect();
+    (!instances.is_empty()).then(|| create_vertex_buffer(device, "highlighted lines", &instances))
 }
 
 /// The pass that copies the rendered image into [`OUTPUT_FORMAT`].
