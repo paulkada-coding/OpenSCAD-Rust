@@ -9,6 +9,8 @@ pub mod csg;
 mod csg_text;
 mod format;
 pub mod instance;
+pub mod pick;
+pub mod topology;
 mod trig;
 
 pub use csg_text::to_csg_text;
@@ -55,8 +57,14 @@ impl Aabb {
     /// Whether the ray `origin + t * direction` (`t >= 0`) meets the box
     /// (slab test).
     pub fn hit_by_ray(&self, origin: DVec3, direction: DVec3) -> bool {
+        self.ray_entry(origin, direction).is_some()
+    }
+
+    /// The parameter `t >= 0` where a ray enters the box (0 when it starts
+    /// inside), or `None` when it misses it.
+    pub(crate) fn ray_entry(&self, origin: DVec3, direction: DVec3) -> Option<f64> {
         if self.is_empty() {
-            return false;
+            return None;
         }
         let (mut near, mut far) = (0.0f64, f64::INFINITY);
         for axis in 0..3 {
@@ -64,7 +72,7 @@ impl Aabb {
             let (lo, hi) = (self.min[axis], self.max[axis]);
             if d == 0.0 {
                 if o < lo || o > hi {
-                    return false;
+                    return None;
                 }
                 continue;
             }
@@ -72,10 +80,10 @@ impl Aabb {
             near = near.max(t0.min(t1));
             far = far.min(t0.max(t1));
             if near > far {
-                return false;
+                return None;
             }
         }
-        true
+        Some(near)
     }
 }
 

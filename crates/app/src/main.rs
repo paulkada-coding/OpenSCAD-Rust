@@ -4,6 +4,7 @@
 mod app;
 mod customizer;
 mod editor;
+mod elements;
 mod selection;
 mod settings;
 mod update;

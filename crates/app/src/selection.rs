@@ -124,6 +124,12 @@ impl Provenance {
         })
     }
 
+    /// A number per triangle of the model, equal for triangles made by the same
+    /// code.
+    pub fn triangle_labels(&self) -> &[u32] {
+        &self.triangle_sources
+    }
+
     /// The selection for a picked triangle, with the primitive selected.
     pub fn select(&self, triangle: usize) -> Option<Selection> {
         let index = *self.triangle_sources.get(triangle)?;
