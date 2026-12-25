@@ -11,6 +11,7 @@ use geometry::instance::{Drawing, DrawingShape, Instance, InstanceShape, Occurre
 use manifold::clipper::Join;
 use manifold::{FillRule, Manifold, OpType};
 
+use crate::cache::{Key, MeshCache};
 use crate::extrude::{self, LinearParams, RotateParams};
 use crate::flat::Piece;
 use crate::fragments::{cos_degrees, fragments};
@@ -69,6 +70,7 @@ impl Geom {
 
 pub struct Evaluator<'a> {
     options: &'a RenderOptions,
+    cache: MeshCache,
     files: &'a [std::path::PathBuf],
     pub diagnostics: Vec<Diagnostic>,
     /// Files named by `import()` and `surface()`.
@@ -127,6 +129,7 @@ impl<'a> Evaluator<'a> {
     pub fn new(options: &'a RenderOptions, files: &'a [std::path::PathBuf]) -> Self {
         Self {
             options,
+            cache: options.cache.clone().unwrap_or_default(),
             files,
             diagnostics: Vec::new(),
             imported_files: Vec::new(),
@@ -418,13 +421,13 @@ impl<'a> Evaluator<'a> {
             NodeKind::Hull => {
                 let first = self.pieces.len();
                 let children = self.eval_children(&node.children)?;
-                let g = self.hull(children, src);
+                let g = self.hull(children, node)?;
                 self.piece(g, src, first)
             }
             NodeKind::Minkowski { .. } => {
                 let first = self.pieces.len();
                 let children = self.eval_children(&node.children)?;
-                let g = self.minkowski(children, src)?;
+                let g = self.minkowski(children, node)?;
                 self.piece(g, src, first)
             }
             NodeKind::Resize { size, auto, .. } => {
@@ -831,9 +834,40 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn hull(&mut self, children: Vec<Geom>, source: Option<SourceRef>) -> Geom {
-        let children = self.filter_dim(children, source, None);
-        match children.first().and_then(Geom::dim) {
+    /// The 3D result of `node`, a slow operation: one kept from an identical
+    /// subtree, or else what `compute` gives. It has no provenance yet: every
+    /// copy gets its own when it is tagged.
+    fn cached(
+        &mut self,
+        node: &Node,
+        compute: impl FnOnce(&mut Self) -> Result<Geom>,
+    ) -> Result<Geom> {
+        let key = Key::of(node);
+        if let Some(solid) = key.and_then(|key| self.cache.get(key)) {
+            return Ok(Geom::Solid(solid));
+        }
+        let messages = self.diagnostics.len();
+        let g = compute(self)?;
+        // Results that came with messages are computed again, to repeat them.
+        if let (Some(key), Geom::Solid(solid)) = (key, &g)
+            && self.diagnostics.len() == messages
+        {
+            self.cache.insert(key, solid);
+        }
+        Ok(g)
+    }
+
+    /// Gives the result of an operation its provenance, see [`Self::tag`].
+    fn tag_geom(&mut self, g: Geom, source: Option<SourceRef>) -> Geom {
+        match g {
+            Geom::Solid(m) => Geom::Solid(self.tag(m, source)),
+            g => g,
+        }
+    }
+
+    fn hull(&mut self, children: Vec<Geom>, node: &Node) -> Result<Geom> {
+        let children = self.filter_dim(children, node.source, None);
+        Ok(match children.first().and_then(Geom::dim) {
             None => Geom::Empty,
             Some(2) => {
                 let points: Vec<DVec2> = children
@@ -852,26 +886,29 @@ impl<'a> Evaluator<'a> {
                 }
             }
             Some(_) => {
-                let mut points = Vec::new();
-                for g in children {
-                    match g {
-                        Geom::Poly { ps, .. } => points.extend(ps.vertices),
-                        Geom::Solid(m) => points.extend(m.to_mesh().vertices),
-                        _ => {}
+                let g = self.cached(node, |_| {
+                    let mut points = Vec::new();
+                    for g in children {
+                        match g {
+                            Geom::Poly { ps, .. } => points.extend(ps.vertices),
+                            Geom::Solid(m) => points.extend(m.to_mesh().vertices),
+                            _ => {}
+                        }
                     }
-                }
-                let hull = Manifold::hull_of_points(&points);
-                if hull.is_empty() || hull.volume() <= 0.0 {
-                    Geom::Empty
-                } else {
-                    Geom::Solid(self.tag(hull, source))
-                }
+                    let hull = Manifold::hull_of_points(&points);
+                    Ok(if hull.is_empty() || hull.volume() <= 0.0 {
+                        Geom::Empty
+                    } else {
+                        Geom::Solid(hull)
+                    })
+                })?;
+                self.tag_geom(g, node.source)
             }
-        }
+        })
     }
 
-    fn minkowski(&mut self, children: Vec<Geom>, source: Option<SourceRef>) -> Result<Geom> {
-        let mut children = self.filter_dim(children, source, None);
+    fn minkowski(&mut self, children: Vec<Geom>, node: &Node) -> Result<Geom> {
+        let mut children = self.filter_dim(children, node.source, None);
         if children.len() <= 1 {
             return Ok(children.pop().unwrap_or_default());
         }
@@ -884,6 +921,11 @@ impl<'a> Evaluator<'a> {
             }
             return Ok(planar_geom(acc));
         }
+        let g = self.cached(node, |ev| ev.minkowski_3d(children))?;
+        Ok(self.tag_geom(g, node.source))
+    }
+
+    fn minkowski_3d(&mut self, children: Vec<Geom>) -> Result<Geom> {
         let solids: Vec<Manifold> = children
             .into_iter()
             .filter_map(|g| self.kernel_solid(g))
@@ -911,10 +953,7 @@ impl<'a> Evaluator<'a> {
                 acc.minkowski_sum(&s)
             };
         }
-        Ok(match solid_geom(acc) {
-            Geom::Solid(m) => Geom::Solid(self.tag(m, source)),
-            g => g,
-        })
+        Ok(solid_geom(acc))
     }
 
     /// Minkowski sum of any solid and a convex one: the solid, moved to a

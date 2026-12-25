@@ -1,6 +1,7 @@
 //! Background evaluation: a dedicated thread owns the interpreter's source
-//! cache (it is not `Send`), runs `.scad` programs and meshes the result,
-//! so the UI never blocks. A new job cancels the one in progress.
+//! cache and the slow meshes already computed (they are not `Send`), runs
+//! `.scad` programs and meshes the result, so the UI never blocks. A new job
+//! cancels the one in progress.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
-use mesher::{RenderOptions, RenderOutput};
+use mesher::{MeshCache, RenderOptions, RenderOutput};
 use scad_eval::{EvalOptions, Evaluator, Level, Message, SourceCache};
 
 use crate::editor::CodeMark;
@@ -77,12 +78,13 @@ impl Worker {
             .name("scad-worker".into())
             .spawn(move || {
                 let cache = SourceCache::new();
+                let meshes = MeshCache::new();
                 while let Ok(mut job) = job_rx.recv() {
                     // Only the most recent request matters.
                     while let Ok(newer) = job_rx.try_recv() {
                         job = newer;
                     }
-                    let result = run_job(&job, &cache);
+                    let result = run_job(&job, &cache, &meshes);
                     if result_tx.send(result).is_err() {
                         break;
                     }
@@ -130,7 +132,7 @@ pub fn modified_time(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn run_job(job: &Job, cache: &SourceCache) -> JobResult {
+fn run_job(job: &Job, cache: &SourceCache, meshes: &MeshCache) -> JobResult {
     let mut result = JobResult {
         generation: job.generation,
         path: job.path.clone(),
@@ -207,6 +209,7 @@ fn run_job(job: &Job, cache: &SourceCache) -> JobResult {
     let started = Instant::now();
     let options = RenderOptions {
         cancel: Some(job.cancel.clone()),
+        cache: Some(meshes.clone()),
     };
     // import()/surface() paths resolve against the file containing the call.
     let files: Vec<PathBuf> = evaluator.files().iter().map(|f| f.path.clone()).collect();
@@ -325,7 +328,7 @@ mod tests {
             defines: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
         };
-        run_job(&job, &SourceCache::default())
+        run_job(&job, &SourceCache::default(), &MeshCache::default())
     }
 
     #[test]

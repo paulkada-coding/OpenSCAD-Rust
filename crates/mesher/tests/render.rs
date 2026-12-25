@@ -189,7 +189,10 @@ fn diagnostics_like_openscad() {
 #[test]
 fn cancellation() {
     let flag = Arc::new(AtomicBool::new(true));
-    let options = RenderOptions { cancel: Some(flag) };
+    let options = RenderOptions {
+        cancel: Some(flag),
+        ..RenderOptions::default()
+    };
     let result = render_with("cube(1);", &options);
     assert!(matches!(result, Err(RenderError::Cancelled)));
 }

@@ -14,6 +14,7 @@
 //! - Mixed 2D/3D children, invalid polyhedra and failed conversions produce
 //!   OpenSCAD's warning texts.
 
+mod cache;
 mod dxf;
 mod eval;
 mod extrude;
@@ -39,6 +40,7 @@ use geometry::instance::{Drawing, Instance, Occurrence};
 
 use crate::eval::{Evaluator, Geom};
 
+pub use cache::MeshCache;
 pub use fragments::fragments;
 
 /// Result geometry of a subtree.
@@ -187,6 +189,9 @@ pub struct RenderOptions {
     /// Checked between operations; when set, rendering stops with
     /// [`RenderError::Cancelled`].
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Slow results kept from earlier renders; pass the same one to every
+    /// render. Without it, they are reused only within this render.
+    pub cache: Option<MeshCache>,
 }
 
 #[derive(Debug, thiserror::Error)]

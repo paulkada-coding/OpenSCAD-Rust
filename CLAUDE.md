@@ -36,6 +36,7 @@ Repository: https://github.com/paulkada-coding/OpenSCAD-Rust (branch `main`).
 | 2026-11-28 | Per-user **Inno Setup** installer (`PrivilegesRequired=lowest`), **GitHub Releases**, and **in-app updates** (`ureq` + rustls, `SHA256SUMS.txt` verification) | Users can install and update silently without administrator rights or compiling Rust; checksum verification prevents running unverified downloads; portable copies link to the Releases page |
 | 2026-12-24 | **Manifold 4.0** and **wgpu 31**, on the user's request, although OpenSCAD still uses Manifold 3.5.5 and egui wgpu 30 | Same solids as OpenSCAD, with other triangulations of flat faces. 2D stays on Clipper2, like OpenSCAD. `third_party/` goes away when egui supports wgpu 31 |
 | 2026-12-25 | Dev builds carry only line tables for our crates and **no debug information for dependencies**; delete `target/debug` after large dependency updates | `target` had grown to 31 GB: Cargo never removes the files of older builds. Backtraces still show file and line |
+| 2026-12-26 | wgpu, egui and Manifold confirmed; slow 3D results (`hull`, `minkowski`) are **kept and used again** (`mesher::MeshCache`) | Review asked by the user: the renderer is not what costs time, computing the same solids again is |
 
 ## Stack
 
@@ -66,7 +67,7 @@ crates/
   scadr/           OpenSCAD-compatible CLI (`-o x.csg|x.echo|x.param|x.stl|x.off`, `-p`, `-P`, `-L`, `-D`, `--enable=...`, exit codes and diagnostics)
   manifold/        vendored Manifold v4.0.0, triangulator of v3.5.5 and Clipper2 2.0.1 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
   geometry/        indexed f64 mesh, Aabb, volume/area, sharp edges, `topology` (faces and edges with their kind), `pick` (fast picking), `instance` (which copy of a shape, and its sides), CSG tree (`Node` with `source` + `root_call`) and `.csg` export
-  mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import (STL/OFF/3MF, own SVG and DXF readers), triangle→source provenance with the chain of calls
+  mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import (STL/OFF/3MF, own SVG and DXF readers), triangle→source provenance with the chain of calls, `MeshCache` (3D `hull`/`minkowski` results kept across renders)
   mesh-io/         STL (binary/ASCII, OpenSCAD format), OFF and 3MF (with colors; own small ZIP module), reading and writing; later OBJ, SVG/DXF import
   render/          offscreen wgpu Scene (MSAA 4x, sRGB encode pass), Z-up OrbitCamera, picking rays, selection highlight, headless rendering → PNG (native only); builds for wasm32 (WebGPU/WebGL 2)
   viewer/          egui viewport widget (Scene + camera + mouse + picking rays), shared by `app` and `web-viewer`
@@ -390,6 +391,13 @@ Principles:
   part that can be seen in the result, so one that is half inside another looks cut off until the change is applied. Not tried by hand:
   Esc during a drag (tested automatically), polygons, Extrude (E) on 2D files, "Round all N vertical edges", Intersection.
 - 2026-12-26: **version 0.4.0**: the first with direct modelling. README updated (tools, keys, current numbers).
+- 2026-12-26: **slow results kept, on branch `mesher-cache`**: `mesher::MeshCache` keeps the solids of 3D `hull()` and `minkowski()`, for identical copies in a
+  model (also in `scadr`) and across renders in the app (the worker owns it). The key is a 128-bit hash of the subtree's content (`cache.rs`), not of
+  its meshes, so results are the same down to the triangles; every copy still gets its own provenance. Not kept: subtrees with `import()`/`surface()`,
+  results with messages, 2D. At most 1,000,000 triangles, the least recently used go first. Measured in release: 36 equal `minkowski` 1.08 → 0.31 s
+  in `scadr`; a second render after a change elsewhere 628 → 24 ms on a model of rounded pierced plates. **Little or no gain on `porta_carte` and
+  `separatore`**: their time is in booleans, extrusions and 2D. Verified: 454 tests, clippy, text 239/239, params 17/17, geometry 45 exact, 76
+  equivalent, 0 failed; the 121 geometry cases and 10 other models give the same files as before, byte for byte. Not tried in the window.
 
 ## Notes for the next milestones
 
@@ -407,8 +415,9 @@ Principles:
 - WebAssembly rules and plan in `docs/web.md`: no threads, blocking waits, `Instant` or
   `SystemTime::now()` in the portable crates; file access must fail gracefully; rendering must
   respect WebGL 2 limits. CI checks them with clippy for wasm32.
-- The mesher is not incremental: every reload recomputes everything (40–80 ms on the user's
-  models). M4 measured 39–85 ms per change (315 ms for the `taratura` mode): a per-subtree cache is not needed yet.
+- The mesher recomputes everything at every reload (40–80 ms on the user's models; M4 measured 39–85 ms per change,
+  315 ms for the `taratura` mode), except the results in `MeshCache`. Booleans are not kept: their triangles come from
+  several objects, whose original IDs would have to be mapped to those of the new render.
 - `-D` overrides are the basis for Customizer values (M4): same semantics as OpenSCAD (an
   assignment appended at the end of the file → replaces the expression at its original
   position).

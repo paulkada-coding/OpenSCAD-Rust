@@ -157,7 +157,8 @@ previous line. They must work perfectly.
 - Evaluation ~1 ms and geometry 40–80 ms on the user's models (debug build): enough for the
   live slider. Measure in release too. If a real model exceeds ~200 ms, consider a
   cache of results per CSG subtree (node hash → mesh) in the mesher; document the
-  choice before implementing it.
+  choice before implementing it. (Done on 2026-12-26 for 3D `hull()` and `minkowski()`:
+  `crates/mesher/src/cache.rs`; booleans are still computed every time.)
 
 ### 2.7 M4 acceptance criteria
 - Parameter corpus: all cases identical to OpenSCAD; presets: `-p/-P` identical to OpenSCAD.
