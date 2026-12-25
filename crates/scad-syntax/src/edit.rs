@@ -29,7 +29,8 @@ use crate::{SyntaxElement, SyntaxError, SyntaxNode, parse};
 
 pub use argument::{ArgumentInfo, ArgumentKind, Slot, change_argument, find_argument};
 pub use locate::{
-    NestedCall, last_statement, nested_calls, statement_after, statement_around, text_change,
+    NestedCall, last_object_in, last_statement, nested_calls, statement_after, statement_around,
+    text_change,
 };
 pub use statement::{
     Axis, BooleanOp, Pattern, Transform, add_module, combine_statements, duplicate_statement,

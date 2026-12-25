@@ -18,6 +18,10 @@ mod math;
 mod mirror;
 mod move_tool;
 mod object;
+mod outline;
+mod push_pull;
+#[cfg(test)]
+mod push_pull_tests;
 mod rotate;
 mod scale;
 #[cfg(test)]
@@ -52,6 +56,7 @@ fn all() -> Vec<Box<dyn Tool>> {
         Box::new(mirror::Mirror::default()),
         Box::new(duplicate::Duplicate::default()),
         Box::new(combine::Combine::default()),
+        Box::new(push_pull::PushPull::default()),
         Box::new(delete::Delete),
     ]
 }
@@ -63,8 +68,19 @@ struct Target<'a> {
     /// The object selected with Shift.
     second: &'a Result<Object, String>,
     /// The selected faces or edges, for the tools whose clicks select them.
-    #[allow(dead_code, reason = "for D5 and D7")]
     elements: Option<Picked<'a>>,
+    /// The code the model was made from.
+    code: Option<Code<'a>>,
+}
+
+/// The evaluated code, for the tools that look for more than the selected
+/// object.
+#[derive(Clone, Copy)]
+struct Code<'a> {
+    /// The open file.
+    path: &'a Path,
+    text: &'a str,
+    provenance: &'a Provenance,
 }
 
 impl<'a> Target<'a> {
@@ -83,7 +99,6 @@ enum Preview {
     /// The copies of the selected object, moved by these matrices.
     Object(Vec<DMat4>),
     /// Something else, shown in place of the highlight of the selection.
-    #[allow(dead_code, reason = "for D5 and D7")]
     Mesh(Mesh),
 }
 
@@ -100,7 +115,7 @@ pub struct Change {
 
 /// What is selected after a change. The ranges are of statements in the text
 /// before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Follow {
     /// The same statement.
     Statement(TextRange),
@@ -108,6 +123,12 @@ pub enum Follow {
     Around(TextRange),
     /// The object written after the statement.
     Next(TextRange),
+    /// The object written after the statement: its face that continues the
+    /// selected one, which has moved by this much in the model.
+    Beside {
+        statement: TextRange,
+        moved: DVec3,
+    },
     /// The last object of the file.
     Last,
     Nothing,
@@ -119,9 +140,20 @@ impl Follow {
         match self {
             Self::Statement(range) => map_range(range, edits),
             Self::Around(range) => statement_around(new_text, map_range(range, edits)?),
-            Self::Next(range) => statement_after(new_text, map_range(range, edits)?),
+            Self::Next(range)
+            | Self::Beside {
+                statement: range, ..
+            } => statement_after(new_text, map_range(range, edits)?),
             Self::Last => last_statement(new_text),
             Self::Nothing => None,
+        }
+    }
+
+    /// How far the selected face goes, when it continues on a new object.
+    pub fn moved(self) -> Option<DVec3> {
+        match self {
+            Self::Beside { moved, .. } => Some(moved),
+            _ => None,
         }
     }
 }
@@ -242,6 +274,13 @@ impl Cached {
             object: &self.object,
             second: &self.second,
             elements: view.and_then(|v| v.elements),
+            code: view.and_then(|v| {
+                Some(Code {
+                    path: v.path,
+                    text: v.text,
+                    provenance: v.provenance?,
+                })
+            }),
         }
     }
 }
@@ -569,7 +608,7 @@ impl Tools {
             }
             (Some(Preview::Mesh(mesh)), _) => {
                 viewport.set_selection(device, Some(mesh));
-                self.boxes.clear();
+                self.boxes = sharp_edges(mesh);
                 false
             }
             _ => {
@@ -659,6 +698,20 @@ impl Tools {
             self.leave();
         }
     }
+}
+
+/// Lines that show the shape of a preview also where it is inside the model.
+fn sharp_edges(mesh: &Mesh) -> Vec<[DVec3; 2]> {
+    /// More would hide the model.
+    const MOST: usize = 5000;
+    let edges = mesh.feature_edges(25.0);
+    if edges.len() > MOST {
+        return Vec::new();
+    }
+    edges
+        .iter()
+        .map(|edge| edge.map(|v| mesh.vertices[v as usize]))
+        .collect()
 }
 
 // ------------------------------------------------- shared by the tools
