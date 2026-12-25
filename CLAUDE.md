@@ -107,7 +107,7 @@ Principles:
 5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
-8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools), D5 (push/pull), D6 (2D shapes and extrusion), D7 (fillets and chamfers)
+8. [x] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools), D5 (push/pull), D6 (2D shapes and extrusion), D7 (fillets and chamfers)
 
 ## Status
 
@@ -389,6 +389,7 @@ Principles:
   that does not change yet, and the hint about measuring while a tool uses Shift for something else. Known limit: the preview of an object is made of the
   part that can be seen in the result, so one that is half inside another looks cut off until the change is applied. Not tried by hand:
   Esc during a drag (tested automatically), polygons, Extrude (E) on 2D files, "Round all N vertical edges", Intersection.
+- 2026-12-26: **version 0.4.0**: the first with direct modelling. README updated (tools, keys, current numbers).
 
 ## Notes for the next milestones
 

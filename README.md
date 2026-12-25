@@ -7,9 +7,9 @@ compatibility tests.
 
 ![The porta_carte.scad model rendered by the app](docs/images/porta_carte.png)
 
-> **Status: early development (0.1).** The language, 3D rendering and the Customizer work and
-> are verified automatically against OpenSCAD. Final name, editor and AI assistant are still to
-> come (see [Roadmap](#roadmap)).
+> **Status: early development (0.4).** The language, 3D rendering and the Customizer work and
+> are verified automatically against OpenSCAD; models can be changed with the mouse too. Final
+> name and AI assistant are still to come (see [Roadmap](#roadmap)).
 
 ## Download
 
@@ -57,6 +57,11 @@ almost all builtin functions, `echo`/`assert`, `text()` with bundled fonts,
   the whole chain of calls (top-level statement › module calls › primitive) and the code excerpt;
   the selected code's geometry is highlighted in blue (every instance of it). Choose another link
   of the chain to select a whole module call; Esc or a click beside the model clears it.
+- **Direct modelling**: change the model with the mouse, and the app writes the OpenSCAD code. Select objects, faces
+  or edges (with their measures); insert, move, rotate, scale, mirror, duplicate, combine and delete objects; push or
+  pull a face; round or chamfer edges; draw rectangles, circles and polygons on a face and extrude or cut them. The rest
+  of the file, comments included, stays as it was, sizes held by variables change at the variable, and everything can be undone.
+- **Editor** with syntax colors, live evaluation while you type, and errors and warnings underlined.
 - Console with OpenSCAD's messages (`ECHO`, `WARNING`, `ERROR`) and their location in the code.
 - The model in the colors of `color()` (translucent when the color has an alpha), like OpenSCAD.
 - Preset views, perspective/orthographic, grid, axes, edges; `#` shown in transparent red and
@@ -77,14 +82,15 @@ Manifold kernel ported first ([docs/web.md](docs/web.md)).
 
 | Suite | Cases | Result |
 |---|---|---|
-| Text (messages + CSG tree, byte for byte) | 236 | **236/236** identical |
+| Text (messages + CSG tree, byte for byte) | 239 | **239/239** identical |
 | Customizer (`.param` export, presets, messages) | 17 | **17/17** identical |
-| Geometry (volume, area, bounding box, mesh vertices) | 101 | 40 identical, 60 equivalent, 1 known difference |
-| [BOSL2](https://github.com/BelfrySCAD/BOSL2) regression tests (messages + CSG tree) | 985 | **976/985** identical (99.1%) |
+| Geometry (volume, area, bounding box, mesh vertices) | 121 | 45 identical, 76 equivalent |
+| [BOSL2](https://github.com/BelfrySCAD/BOSL2) regression tests (messages + CSG tree) | 1046 | **1041/1046** identical (99.5%) |
 
-The known geometry difference (`linear_extrude` with a non-uniform `scale`) is a 0.01% difference
-in area. The 9 BOSL2 tests that differ do so only in the last digit of some numbers (or the sign
-of a zero) in the exported tree; on BOSL2 models the engine is about twice as fast as OpenSCAD.
+"Equivalent" solids have the same volume, area and bounding box, with flat faces split into other
+triangles. Of the 5 BOSL2 tests not counted as identical, two differ only in rounding (or the sign of a zero), one
+in a line number of a trace message, one (`test_ring_hook`) has two more polyhedra in the tree, still to be investigated, and
+one has no expected result. On BOSL2 models the engine is about twice as fast as OpenSCAD.
 
 ## Requirements
 
@@ -120,6 +126,12 @@ The first build takes a few minutes (Manifold is C++); later builds are fast.
 | `Ctrl+E` | Export STL |
 | `F5` | Reload |
 | `F` | Frame the model |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `1` / `2` / `3` | Select code (whole objects) / faces / edges |
+| `M` / `R` / `S` / `D` / `Del` | Move / rotate / scale / duplicate / delete |
+| `P` | Push or pull a face |
+| `K` / `E` / `G` | Sketch on a face / extrude a 2D shape / edit a drawing |
+| `Esc` | One step back, or clear the selection |
 | Left / right (or middle) mouse / wheel | Rotate / pan / zoom |
 
 ## Command line (`scadr`)
@@ -194,7 +206,7 @@ Developer documentation:
 5. [ ] OBJ import and export, PNG `surface` (3MF, SVG and DXF done)
 6. [ ] Compatibility with real-world libraries (BOSL2, MCAD)
 7. [ ] Integrated AI assistant (Claude, Gemini)
-8. [ ] Direct modelling
+8. [x] Direct modelling: selection, object tools, push/pull, fillets, sketches
 
 ## Contributing
 
