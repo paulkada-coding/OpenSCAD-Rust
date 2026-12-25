@@ -2,7 +2,6 @@
 //! taken away or added must have the exact volume of the roundings.
 
 use std::f64::consts::PI;
-use std::path::Path;
 
 use geometry::glam::{DVec2, DVec3};
 use geometry::topology::EdgeKind;
@@ -229,6 +228,16 @@ fn copies_change_together() {
     assert_eq!(outcome.copies, 3);
     let expected = -3.0 * 10.0 * section(Shape::Fillet, 90.0, 3.0);
     near(outcome.change, expected, &outcome.after.text);
+    // Different objects, not copies: only the edge that was clicked changes.
+    let different = model("for (x = [0:30:60]) linear_extrude(10) translate([x, 0]) square(20);\n");
+    let edge = different.edge([50.0, 20.0, 5.0]);
+    let single = apply(
+        &different,
+        &[edge],
+        &Fillet::with(Shape::Fillet, 3.0, false),
+    );
+    assert_eq!(single.copies, 1);
+    near(single.change, expected / 3.0, &single.after.text);
     // The same edge of two copies is written once.
     let other = before.edge([50.0, 30.0, 5.0]);
     let both = apply(&before, &[one, other], &tool);
@@ -366,6 +375,16 @@ fn limits() {
     assert_eq!(largest(cube, &[[20.0, 30.0, 5.0], [0.0, 30.0, 5.0]]), 10.0);
     let post = "cylinder(h = 20, r = 10, $fn = 48);";
     assert!((largest(post, &[[10.0, 0.0, 20.0]]) - 10.0).abs() < 0.03);
+
+    // At the bottom of a trench whose ends lean over it.
+    let trench = "difference() {\n  cube([40, 40, 20]);\n  translate([0, 30, 0]) rotate([90, 0, 0]) \
+                  linear_extrude(20) polygon([[10, 5], [20, 5], [16, 9], [14, 9]]);\n}\n";
+    let bottom = [15.0, 30.0, 5.0];
+    let limit = largest(trench, &[bottom]);
+    assert!((4.0..=5.0).contains(&limit), "{limit}");
+    let deep = model(trench);
+    let small = Fillet::with(Shape::Fillet, 1.0, false);
+    assert!(apply(&deep, &[deep.edge(bottom)], &small).change > 0.0);
 
     let before = model(cube);
     let edge = before.edge([20.0, 30.0, 5.0]);

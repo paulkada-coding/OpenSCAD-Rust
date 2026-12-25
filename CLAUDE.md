@@ -77,7 +77,7 @@ installer/         Inno Setup script (`OpenSCAD-Rust.iss`: per-user install, opt
 tools/
   compat-runner/   automatic parallel comparison with OpenSCAD Nightly's expected outputs (text, `--params`, `--geometry`, `--scadtest <library>`)
 examples/          sample .scad files (+ STL generated with OpenSCAD)
-tests/compat/      text suite (239 `.csg`/`.log` cases) + `params/` (17 `.param`/`.log` cases) + `geometry/` (117 cases with OpenSCAD mesh metrics)
+tests/compat/      text suite (239 `.csg`/`.log` cases) + `params/` (17 `.param`/`.log` cases) + `geometry/` (121 cases with OpenSCAD mesh metrics)
 ```
 
 Rendering notes:
@@ -106,7 +106,7 @@ Principles:
 5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
-8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools), D5 (push/pull)
+8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits), D4 (object tools), D5 (push/pull), D7 (fillets and chamfers)
 
 ## Status
 
@@ -365,6 +365,10 @@ Principles:
 - 2026-12-25: **direct modelling D5 (push/pull a face)**, same method: `tools/push_pull.rs` changes the size that decides where the face is
   (at its variable, moving the object when the opposite side must stay), or adds/cuts a `linear_extrude` of the outline
   (`tools/outline.rs`, reusable by D6). It compiled as delivered; only two tests needed a fix. Not yet tried by hand (`docs/dm-5-review.md`).
+- 2026-12-25: **direct modelling D7 (fillets and chamfers)**: the delegated session stopped on its usage limit with the code written; merged,
+  completed with tests and fixed here. `tools/fillet/`: straight and round edges, outer and inner, spherical box corners, `offset()` for
+  extrusions, with helper modules in plain OpenSCAD added to the user's file. Volumes checked against exact formulas, and 59 generated files
+  against OpenSCAD (all exact or equivalent; three are geometry cases now, 121 in all). Not yet tried by hand (`docs/dm-7-review.md`).
 
 ## Notes for the next milestones
 

@@ -142,10 +142,13 @@ pub struct Corner {
     pub toward: [DVec3; 3],
 }
 
-/// Room for the fillet of an edge on one of its faces.
+/// Room for the fillet of an edge on one of its faces, or between its ends.
 struct Room {
     distance: f64,
     turn: f64,
+    /// How much of the room is taken, in proportion to how far the fillet goes
+    /// on the faces.
+    share: f64,
     /// The turn of the edge on the other side, when it is rounded too.
     other: Option<f64>,
 }
@@ -172,7 +175,7 @@ impl Plan {
             .iter()
             .map(|room| {
                 let other = room.other.map_or(0.0, |turn| spread(shape, turn));
-                room.distance / (spread(shape, room.turn) + other)
+                room.distance / (room.share * spread(shape, room.turn) + other)
             })
             .fold(f64::INFINITY, f64::min);
         // Rounded down, unless it is a round number already.
@@ -469,7 +472,9 @@ impl Model<'_> {
             .is_some_and(|i| i.subtracted)
     }
 
-    /// Where the copies of a statement are, the given one first.
+    /// The different places where a statement makes a copy, the given one first.
+    /// A loop can also make different objects in the same place: what is written
+    /// for one of them is then in the same place for all.
     fn placements(&self, owner: &Owner) -> Vec<DMat4> {
         let mut found = vec![owner.occurrence];
         for instance in self.provenance.instances() {
@@ -482,10 +487,15 @@ impl Model<'_> {
                 found.push(occurrence);
             }
         }
-        found
-            .into_iter()
-            .filter_map(|o| Some(self.provenance.occurrence(o)?.placement))
-            .collect()
+        let mut places: Vec<DMat4> = Vec::new();
+        for occurrence in found {
+            if let Some(found) = self.provenance.occurrence(occurrence)
+                && !places.iter().any(|p| p.abs_diff_eq(found.placement, 1e-9))
+            {
+                places.push(found.placement);
+            }
+        }
+        places
     }
 
     // ------------------------------------------------------------- the plan
@@ -522,6 +532,19 @@ impl Model<'_> {
                 }
                 EdgeKind::Other => return Err(CURVED.into()),
             };
+            if let Piece::Line { ends, over, .. } = &piece {
+                // Between walls that lean over it the shape gets shorter, and
+                // must not end before it begins.
+                let share = -(over[0].slope + over[1].slope);
+                if share > TINY {
+                    plan.rooms.push(Room {
+                        distance: ends[0].distance(ends[1]) * part.scale * 0.95,
+                        turn,
+                        share,
+                        other: None,
+                    });
+                }
+            }
             // The same edge of another copy gives the same code.
             if !part.pieces.iter().any(|p| is_same(p, &piece)) {
                 part.pieces.push(piece);
@@ -782,6 +805,7 @@ impl Model<'_> {
                         rooms.push(Room {
                             distance: radius,
                             turn,
+                            share: 1.0,
                             other: None,
                         });
                     }
@@ -824,6 +848,7 @@ impl Model<'_> {
                     rooms.push(Room {
                         distance: nearest,
                         turn,
+                        share: 1.0,
                         other: opposite,
                     });
                 }
@@ -832,6 +857,7 @@ impl Model<'_> {
                 rooms.push(Room {
                     distance: deepest,
                     turn,
+                    share: 1.0,
                     other: None,
                 });
             }
@@ -1038,7 +1064,8 @@ impl Arc {
                 let small = 1e-6 * v.length();
                 let zeros = v.to_array().iter().filter(|x| x.abs() <= small).count();
                 let positive = v.to_array().iter().all(|x| *x >= -small);
-                2 * zeros + usize::from(positive)
+                // On the X axis rather than on another one, like a cylinder.
+                (2 * zeros + usize::from(positive), v.x.abs() > small)
             };
             let best = (0..points.len())
                 .rev()
