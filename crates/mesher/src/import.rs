@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use geometry::csg::{Node, NodeKind, SourceRef};
 use geometry::glam::{DMat4, DVec2, DVec3};
+use geometry::instance::InstanceShape;
 
 use manifold::FillRule;
 
@@ -113,7 +114,7 @@ pub fn import(ev: &mut Evaluator, node: &Node) -> Geom {
                 return Geom::Empty;
             }
             match read(&path) {
-                Ok(ps) => ev.poly(ps, src),
+                Ok(ps) => ev.poly(ps, src, InstanceShape::Other),
                 Err(e) => {
                     ev.warn(format!("Can't import file '{display}': {e}"), src);
                     Geom::Empty
@@ -274,7 +275,7 @@ pub fn surface(ev: &mut Evaluator, node: &Node) -> Geom {
         .filter(|r| !r.is_empty())
         .collect();
     let ps = heightmap(&rows, *center);
-    ev.poly(ps, src)
+    ev.poly(ps, src, InstanceShape::Other)
 }
 
 fn heightmap(rows: &[Vec<f64>], center: bool) -> Option<PolySet> {

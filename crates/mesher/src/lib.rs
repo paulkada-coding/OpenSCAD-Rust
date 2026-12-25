@@ -34,6 +34,7 @@ use std::sync::atomic::AtomicBool;
 use geometry::Mesh;
 use geometry::csg::{Node, SourceRef};
 use geometry::glam::DVec2;
+use geometry::instance::Instance;
 
 use crate::eval::{Evaluator, Geom};
 
@@ -130,6 +131,14 @@ pub struct RenderOutput {
     /// each one, as written in the code (channels outside 0..=1, or -1 for
     /// an unparsable color, are kept), or `None` when uncolored.
     pub source_colors: Vec<Option<[f64; 4]>>,
+    /// Parallel to `triangle_sources`: the index into `instances` of the
+    /// object each triangle belongs to, or `u32::MAX` when unknown.
+    pub triangle_instances: Vec<u32>,
+    /// Every 3D object evaluated, one per copy: `sources` tells the code,
+    /// this also tells which iteration of a loop, where it is and what shape
+    /// it has. Includes objects without triangles of their own in `shape`
+    /// (covered by others, consumed by `hull()`, marked `%`).
+    pub instances: Vec<Instance>,
     /// OpenSCAD-style warnings raised while meshing (without the
     /// `WARNING:` prefix).
     pub warnings: Vec<String>,
@@ -231,9 +240,14 @@ fn render_inner(
         None => ev.eval_top(nodes)?,
     };
     let mut out = RenderOutput::default();
-    let (shape, sources) = to_shape(&mut ev, geom, true)?;
+    let (shape, triangle_instances) = to_shape(&mut ev, geom, true)?;
     out.shape = shape;
-    out.triangle_sources = sources;
+    out.triangle_instances = triangle_instances;
+    out.triangle_sources = out
+        .triangle_instances
+        .iter()
+        .map(|&i| ev.instances.get(i as usize).map_or(u32::MAX, |x| x.source))
+        .collect();
     out.highlighted = std::mem::take(&mut ev.highlighted)
         .into_iter()
         .map(|g| to_shape(&mut ev, g, false).map(|(s, _)| s))
@@ -245,6 +259,7 @@ fn render_inner(
             out.background.push(shape);
         }
     }
+    out.instances = std::mem::take(&mut ev.instances);
     out.sources = std::mem::take(&mut ev.sources);
     out.source_paths = std::mem::take(&mut ev.source_paths);
     out.source_colors = std::mem::take(&mut ev.source_colors);
@@ -259,19 +274,19 @@ fn render_inner(
     Ok(out)
 }
 
-/// Final mesh of a geometry, with per-triangle source indices when
+/// Final mesh of a geometry, with per-triangle instance indices when
 /// `track` is set.
 fn to_shape(ev: &mut Evaluator, g: Geom, track: bool) -> Result<(Shape, Vec<u32>), RenderError> {
     Ok(match g {
         Geom::Empty => (Shape::Empty, Vec::new()),
-        Geom::Poly { ps, source } => {
+        Geom::Poly { ps, instance } => {
             let mesh = ps.triangulate();
-            let sources = if track {
-                vec![source.unwrap_or(u32::MAX); mesh.triangles.len()]
+            let instances = if track {
+                vec![instance.unwrap_or(u32::MAX); mesh.triangles.len()]
             } else {
                 Vec::new()
             };
-            (Shape::Solid(mesh), sources)
+            (Shape::Solid(mesh), instances)
         }
         Geom::Solid(m) => {
             if let Err(err) = m.status() {
@@ -282,19 +297,19 @@ fn to_shape(ev: &mut Evaluator, g: Geom, track: bool) -> Result<(Shape, Vec<u32>
                 return Ok((Shape::Empty, Vec::new()));
             }
             let (mesh, runs) = m.to_mesh_with_runs();
-            let mut sources = Vec::new();
+            let mut instances = Vec::new();
             if track {
-                sources = vec![u32::MAX; mesh.triangles.len()];
+                instances = vec![u32::MAX; mesh.triangles.len()];
                 for run in runs {
-                    if let Some(&id) = ev.original_sources.get(&run.original_id) {
-                        sources[run.triangles].fill(id);
+                    if let Some(&id) = ev.original_instances.get(&run.original_id) {
+                        instances[run.triangles].fill(id);
                     }
                 }
             }
             if mesh.is_empty() {
                 (Shape::Empty, Vec::new())
             } else {
-                (Shape::Solid(mesh), sources)
+                (Shape::Solid(mesh), instances)
             }
         }
         Geom::Planar(p) => {

@@ -205,6 +205,15 @@ fn subdivide(contour: &[DVec2], counts: &[u32]) -> Vec<DVec2> {
     out
 }
 
+/// Unit direction of a linear extrusion; +Z when missing or not upwards.
+pub fn linear_direction(direction: Option<DVec3>) -> DVec3 {
+    match direction {
+        // Already unit length (normalizing again would move it by an ulp).
+        Some(v) if v.z > 0.0 && v.is_finite() => v,
+        _ => DVec3::Z,
+    }
+}
+
 pub fn linear_extrude(region: &Planar, p: &LinearParams) -> Option<PolySet> {
     if !(p.height > 0.0 && p.height.is_finite()) || region.is_empty() {
         return None;
@@ -225,11 +234,7 @@ pub fn linear_extrude(region: &Planar, p: &LinearParams) -> Option<PolySet> {
             .collect(),
     );
     // The extrusion runs `height` along the (unit) direction.
-    let dir = match p.direction {
-        // Already unit length (normalizing again would move it by an ulp).
-        Some(v) if v.z > 0.0 && v.is_finite() => v,
-        _ => DVec3::Z,
-    };
+    let dir = linear_direction(p.direction);
     let base = if p.center {
         -dir * (p.height / 2.0)
     } else {
