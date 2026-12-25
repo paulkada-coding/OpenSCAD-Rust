@@ -56,7 +56,7 @@ pub enum Pattern {
 }
 
 impl BooleanOp {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Union => "union",
             Self::Difference => "difference",
@@ -500,7 +500,7 @@ pub fn insert_statement_after(
 }
 
 /// `text` is already indented like the line of `node`.
-fn insertion_after(doc: &Document<'_>, node: &SyntaxNode, text: &str) -> TextEdit {
+pub(super) fn insertion_after(doc: &Document<'_>, node: &SyntaxNode, text: &str) -> TextEdit {
     let indent = doc.line_indent(node.text_range().start().into());
     let tail = doc.tail(node);
     let eol = doc.eol;
@@ -804,7 +804,7 @@ fn parameters(definition: &SyntaxNode) -> String {
 
 // ------------------------------------------------------------------ context
 
-fn has_root_modifier(node: &SyntaxNode) -> bool {
+pub(super) fn has_root_modifier(node: &SyntaxNode) -> bool {
     own_tokens(node)
         .take_while(|t| matches!(t.kind(), BANG | HASH | PERCENT | STAR))
         .any(|t| t.kind() == BANG)
