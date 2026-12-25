@@ -58,13 +58,13 @@ documentation and observed behavior.
 
 ```
 crates/
-  scad-syntax/     logos lexer, recursive parser, lossless rowan CST, AST, lexical diagnostics, surgical CST edits
+  scad-syntax/     logos lexer, recursive parser, lossless rowan CST, AST, lexical diagnostics, surgical CST edits; `edit`: placing, combining, copying statements and changing their numbers
   scad-customizer/ OpenSCAD Customizer parameter extraction, `.param` JSON export, value-to-literal formatting, `<stem>.json` presets
   scad-font/       font discovery (`fontdb` + Liberation Sans SIL OFL), `rustybuzz` shaping, `skrifa` metrics and 2D outlines
   scad-eval/       interpreter, lexical scopes + dynamic `$` variables, cross-run `SourceCache`, `Value::Object`, builtins
   scadr/           OpenSCAD-compatible CLI (`-o x.csg|x.echo|x.param|x.stl|x.off`, `-p`, `-P`, `-L`, `-D`, `--enable=...`, exit codes and diagnostics)
   manifold/        vendored Manifold v4.0.0, triangulator of v3.5.5 and Clipper2 2.0.1 + C++ no-exception shim; triangulation, original IDs, integer Clipper2
-  geometry/        indexed f64 mesh, Aabb, volume/area, sharp edges, CSG tree (`Node` with `source` + `root_call`) and `.csg` export
+  geometry/        indexed f64 mesh, Aabb, volume/area, sharp edges, `topology` (faces and edges with their kind), `pick` (fast picking), `instance` (which copy of a shape, and its sides), CSG tree (`Node` with `source` + `root_call`) and `.csg` export
   mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import (STL/OFF/3MF, own SVG and DXF readers), triangle→source provenance with the chain of calls
   mesh-io/         STL (binary/ASCII, OpenSCAD format), OFF and 3MF (with colors; own small ZIP module), reading and writing; later OBJ, SVG/DXF import
   render/          offscreen wgpu Scene (MSAA 4x, sRGB encode pass), Z-up OrbitCamera, picking rays, selection highlight, headless rendering → PNG (native only); builds for wasm32 (WebGPU/WebGL 2)
@@ -106,7 +106,7 @@ Principles:
 5. [ ] **2D and advanced** — done in M3: extrude, offset, hull, minkowski, text, STL/OFF import, `.dat` surface; 3MF import/export (2026-11-28); SVG/DXF import and `linear_extrude` edge subdivision (2026-12-24). Missing: OBJ import, PNG surface, `dxf_dim`/`dxf_cross`, "octa" sphere with `$fn > 12`
 6. [ ] **Compatibility** — BOSL2 regression tests **976/985 (99.1%)**, MCAD 35/36; missing: geometry on BOSL2 examples, corpus of real models
 7. [ ] **AI** — Claude/Gemini panel with tool use
-8. [ ] **Direct modelling** — planned in seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`
+8. [ ] **Direct modelling** — seven milestones, D1-D7, each with its own brief: `docs/direct-modeling.md`. Done: D1 (face and edge selection), D2 (object instances), D3 (code edits)
 
 ## Status
 
@@ -347,6 +347,15 @@ Principles:
 - 2026-12-24: **v0.3.0 released** (`openscad-triangulator` merged into `main`, tag `v0.3.0`). The GitHub Actions were
   then moved to their Node.js 24 versions; those used only by the release workflow run for the first time at the next release.
 - 2026-12-25: the user chose direct modelling before the AI panel. Roadmap and briefs in `docs/direct-modeling.md`.
+- 2026-12-25: **direct modelling D1, D2 and D3** written by three parallel sessions that never compiled (user's rule: no
+  builds in the delegated sessions, only one at low priority in the reviewing one), then reviewed, compiled and tested here.
+  - D1: Code / Face / Edge selection in the viewport (keys 1, 2, 3), highlight under the mouse, measures, Shift+click for distance
+    and angle. D2: `RenderOutput::instances` / `triangle_instances`. D3: `scad_syntax` edits as lists of `TextEdit`.
+  - Fixed in review: one compile error; removing a call failed with a `//` comment in CRLF files; faces are split by object
+    instance, so touching copies of a loop stay separate; roundings rounded twice are recognized as cylinders.
+  - Verified: tests of the changed crates, clippy (also wasm32), text 239/239, params 17/17, geometry 45 exact, 73 equivalent, 0 failed.
+    On 500,000 triangles: 0.01 ms per mouse move, 8 s for the first analysis (in a background thread). **Not yet
+    tried with the mouse in the window** (checklist in `docs/dm-1-review.md`).
 
 ## Notes for the next milestones
 

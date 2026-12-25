@@ -54,8 +54,6 @@ All tolerances are constants at the top of `topology.rs`.
 
 - The face or edge selection is lost when the model is computed again (also by a Customizer slider). D4 needs to
   carry it over.
-- Faces are split by `triangle_sources`: copies made by a `for` share a label, so touching copies are merged until D2's
-  instances are used (`Elements::prepare` takes any slice of labels).
 - Ellipses, cones and arcs of different radius joined smoothly are `Other`, without a radius. Curved faces of
   fewer than 5 facets that are not cylinders stay separate flat faces.
 - Small round holes with OpenSCAD's default `$fn` have few sides, and are therefore flat faces and straight edges.
