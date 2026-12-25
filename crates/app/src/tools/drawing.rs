@@ -764,7 +764,7 @@ impl EditDrawing {
 
     pub fn description(&self, target: &Target<'_>) -> Vec<String> {
         let known = self.shape(target).expect("shape");
-        let shape = (*known).as_ref().ok().expect("usable shape");
+        let shape = (*known).as_ref().expect("usable shape");
         shape.describe(&self.edited(shape))
     }
 }

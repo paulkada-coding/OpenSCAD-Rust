@@ -10,7 +10,6 @@ use scad_syntax::TextRange;
 use viewer::Viewport;
 
 use crate::elements::Picked;
-use crate::selection::text_range;
 use crate::tools::gizmo::snap;
 use crate::tools::outline::{self, Plane};
 use crate::tools::push_pull::{FaceCode, place_of_piece};

@@ -1,7 +1,9 @@
 # D6 — 2D shapes and extrusion: review report
 
 Branch `claude/peaceful-volhard-fa0a9d`, from `main` after D7. Brief: `docs/direct-modeling.md`, D6.
-**Nothing was compiled or run** (user's rule): only `cargo fmt --all`. The work is in three parts, each with its own commits.
+The three parts were written without compiling, then compiled and tested at the user's request. Only an unused import and one
+clippy lint had to be fixed. Verified: 441 tests, clippy (also wasm32), text 239/239, params 17/17, geometry 121 cases (45 exact,
+76 equivalent, 0 failed). **Not yet tried in the window.**
 
 ## Part 1 — Draw and extrude: the Sketch tool (key K)
 
@@ -56,11 +58,8 @@ The new `Tool` functions have defaults: the other tools did not have to change f
 
 ## Most likely to fail
 
-1. Compiling: nothing has been checked by the compiler, and the largest new files are `sketch.rs`, `drawing.rs` and `mesher/src/flat.rs`.
-2. The exact texts and numbers in the new tests, written by reasoning and never seen to pass. In `drawing_tests.rs`: `typed_sizes` and
-   `every_shape_of_an_object_can_be_chosen` (which also relies on the order in which the mesher lists the shapes).
-3. The mouse: the change between drawing and orbiting, and the turn of the camera, are tested only in part.
-4. That 2D meshes and exports are really unchanged: the text and geometry suites must confirm it.
+1. The mouse: the change between drawing and orbiting, the turn of the camera and the new point handles are tested only in part.
+2. What is painted over the view (grid, dimensions, outlines) and the panels: no test looks at them.
 
 ## Known limits
 
