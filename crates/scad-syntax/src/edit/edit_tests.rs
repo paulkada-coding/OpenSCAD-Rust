@@ -1086,6 +1086,20 @@ fn statements_around_and_after() {
     assert_eq!(around("if (a) circle(2);"), None);
     assert_eq!(after("cube(3);"), Some("cylinder(4);"));
     assert_eq!(after("cylinder(4);"), None);
+    let last = |call: &str| {
+        text(last_object_in(
+            source,
+            at(source, &source[..source.find("\nif").expect("if")]),
+            call,
+        ))
+    };
+    assert_eq!(last("difference"), Some("cylinder(4);"));
+    assert_eq!(last("union"), None);
+    let own = "module union() children();\nunion() { cube(1); }";
+    assert_eq!(
+        last_object_in(own, at(own, "union() { cube(1); }"), "union"),
+        None
+    );
     assert_eq!(text(last_statement(source)), Some("if (a) circle(2);"));
     assert_eq!(last_statement("x = 1;"), None);
 }

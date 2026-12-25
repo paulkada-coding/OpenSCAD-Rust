@@ -76,6 +76,19 @@ pub fn statement_after(source: &str, statement: TextRange) -> Option<TextRange> 
     None
 }
 
+/// The last object in the braces of a call of the built-in module `call`, where
+/// one more can be added. `None` when the statement is not such a call.
+pub fn last_object_in(source: &str, statement: TextRange, call: &str) -> Option<TextRange> {
+    let doc = Document::open(source).ok()?;
+    let node = doc.instantiation(statement).ok()?;
+    if call_name(&node).as_deref() != Some(call) || module_definition(&doc.root, call).is_some() {
+        return None;
+    }
+    let block = node.children().find(|n| n.kind() == BLOCK)?;
+    let last = block.children().filter(is_instantiation).last()?;
+    Some(last.text_range())
+}
+
 /// The last object at the top level of a file.
 pub fn last_statement(source: &str) -> Option<TextRange> {
     let root = parse(source).syntax();
