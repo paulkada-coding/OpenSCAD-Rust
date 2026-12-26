@@ -37,6 +37,7 @@ Repository: https://github.com/paulkada-coding/OpenSCAD-Rust (branch `main`).
 | 2026-12-24 | **Manifold 4.0** and **wgpu 31**, on the user's request, although OpenSCAD still uses Manifold 3.5.5 and egui wgpu 30 | Same solids as OpenSCAD, with other triangulations of flat faces. 2D stays on Clipper2, like OpenSCAD. `third_party/` goes away when egui supports wgpu 31 |
 | 2026-12-25 | Dev builds carry only line tables for our crates and **no debug information for dependencies**; delete `target/debug` after large dependency updates | `target` had grown to 31 GB: Cargo never removes the files of older builds. Backtraces still show file and line |
 | 2026-12-26 | wgpu, egui and Manifold confirmed; slow 3D results (`hull`, `minkowski`) are **kept and used again** (`mesher::MeshCache`) | Review asked by the user: the renderer is not what costs time, computing the same solids again is |
+| 2026-12-26 | App laid out like a **CAD program**: ribbon of tools, model tree, properties, view cube; Lucide icons, colors of RustyServices, dark and light | Asked by the user: simple for people used to 3D design. Code stays one click away (Code tab) |
 
 ## Stack
 
@@ -70,10 +71,10 @@ crates/
   mesher/          CSG tree → meshes with Manifold: OpenSCAD-identical tessellation, 2D on a 2^-27 grid, extrusions, text, import (STL/OFF/3MF, own SVG and DXF readers), triangle→source provenance with the chain of calls, `MeshCache` (3D `hull`/`minkowski` results kept across renders)
   mesh-io/         STL (binary/ASCII, OpenSCAD format), OFF and 3MF (with colors; own small ZIP module), reading and writing; later OBJ, SVG/DXF import
   render/          offscreen wgpu Scene (MSAA 4x, sRGB encode pass), Z-up OrbitCamera, picking rays, selection highlight, headless rendering → PNG (native only); builds for wasm32 (WebGPU/WebGL 2)
-  viewer/          egui viewport widget (Scene + camera + mouse + picking rays), shared by `app` and `web-viewer`
+  viewer/          egui viewport widget (Scene + camera + mouse + picking rays, view cube `cube.rs`), shared by `app` and `web-viewer`
   web-viewer/      wasm32 cdylib: the viewer in a web page (`eframe` web, WebGPU → WebGL 2), JS API `WebViewer` (`load_stl`, `set_mesh`); `www/index.html`; empty on native
   ai/              (to do) Claude/Gemini providers, tools
-  app/             egui UI: menu, code editor (highlighting, live evaluation of the buffer), model panel, click on the model → code (selection), object tools (`tools/`, one module per tool), one undo history (`history.rs`), Customizer ("Parameters") panel + presets, viewport, status bar, persistent settings, icon/metadata (`build.rs`, `assets/`), in-app updater (`update.rs`)
+  app/             egui UI: colors and buttons (`look.rs`), icons (`icons.rs`, SVG lines in `assets/icons`), ribbon, model tree (`tree.rs`), code editor (highlighting, live evaluation of the buffer), model panel, click on the model → code (selection), object tools (`tools/`, one module per tool), one undo history (`history.rs`), Customizer ("Parameters") panel + presets, viewport, status bar, persistent settings, icon/metadata (`build.rs`, `assets/`), in-app updater (`update.rs`)
 third_party/       eframe and egui-wgpu 0.38.1 adapted to wgpu 31 (`[patch.crates-io]`), until egui supports it
 installer/         Inno Setup script (`OpenSCAD-Rust.iss`: per-user install, optional `.scad` association, silent `/RELAUNCH` updates)
 tools/
@@ -398,6 +399,15 @@ Principles:
   in `scadr`; a second render after a change elsewhere 628 → 24 ms on a model of rounded pierced plates. **Little or no gain on `porta_carte` and
   `separatore`**: their time is in booleans, extrusions and 2D. Verified: 454 tests, clippy, text 239/239, params 17/17, geometry 45 exact, 76
   equivalent, 0 failed; the 121 geometry cases and 10 other models give the same files as before, byte for byte. Not tried in the window.
+- 2026-12-26: **new layout and icons (developed on branch `mesher-cache`)**. Top bar (menus, file commands, panel switches), ribbon (Solids, Sketch, Modify, Transform,
+  Export; without names in a narrow window), left panel with Model (tree of the objects, click = select) and Code, right panel with Properties and
+  Parameters, on the 3D view the selection bar, the view cube (faces, edges, corners, drag to orbit) and the settings of the tool in use; console closed until
+  needed. Settings → colors of the system, light or dark. Box, Cylinder and Sphere are three tools now. New icons: add an SVG made of `path`, `rect`,
+  `circle` or `ellipse` (24×24, `class="accent"` for the colored parts) and a line in `icons.rs`. The first view fits narrow windows too.
+  Rows of the tree in a branch of an `if` that is not taken are dimmed (`Provenance::evaluated`). Box, Cylinder and Sphere show the solid before inserting it.
+  Verified: 152 tests of the app, 6 of the viewer, clippy (also wasm32), text 239/239, params 17/17, geometry 45 exact, 76 equivalent, 0 failed. Seen in the
+  window: dark and light, narrow and wide, tree, code, parameters, console, inserting a box, welcome card. Tested only with a simulated mouse: view cube and
+  buttons at the end of the top bar. Not looked at: the settings window, the cards of the other tools.
 - 2026-12-26: **face and edge analysis up to ten times faster on models with fine spheres (on branch `mesher-cache`)**. `geometry::topology` followed every strip of a
   sphere again from each of its sides, looking for cylinders. Now a failed search also rules out the nearest eighth of what it followed
   (`RETRY_SPACING`; a quarter already loses small roundings in `separatore`), and the pass for three-sided cylinders looks only where it can find something new.
@@ -405,6 +415,10 @@ Principles:
   Same faces and edges, compared with the old code on 175 models, with and without object labels (127 from the tests, examples and heavy models, 48 random).
   Verified: 472 tests, text 239/239, params 17/17, geometry 45 exact, 76 equivalent, 0 failed; clippy clean except three `clone()` in the tests of
   `viewer/src/cube.rs` (new layout). Not tried in the window.
+- 2026-12-26: **`color()` was not shown in the window**, and was missing from the 3MF files exported by the app (since the colors were added, v0.2.1 to
+  v0.4.0; `--render-png` and `scadr` were right): `Provenance::take` emptied the data `RenderOutput::triangle_colors` reads afterwards. Fixed, with a test.
+- 2026-12-26: **GitHub page redone**: README with pictures of the app in the dark and light theme (`docs/images`), new example `examples/desk_organizer.scad` (same
+  mesh size as OpenSCAD's). To take the pictures again: that example, window of 1680×1050 physical pixels, Code and Parameters tabs.
 
 ## Notes for the next milestones
 
@@ -463,7 +477,7 @@ The `out/` folder is ignored by git: use it for temporary output.
   the session sandbox: delete scratch files with Bash `rm`.
 - Third PC, the user's laptop (`IVAN-LAPTOP`, Windows 11 Home, 6 logical CPUs), set up on 2026-12-24:
   Rust 1.99.1, VS Build Tools 2022, CMake 4.5.2, Python 3.15, OpenSCAD Nightly **2026.12.22** (same path).
-  It only has Visual Studio 2022. A first full build takes 5-10 minutes. Libraries: `D:\Software\OpenSCAD-libraries\{BOSL2,MCAD}`.
+  It only has Visual Studio 2022, and the `gh` CLI. A first full build takes 5-10 minutes. Libraries: `D:\Software\OpenSCAD-libraries\{BOSL2,MCAD}`.
   The recorded expected files come from 2026.10.22: add new cases with `--filter` only.
 - Windows 11 Pro, PowerShell 5.1 shell.
 - GPU: NVIDIA GeForce RTX 5080 + integrated AMD Radeon.
