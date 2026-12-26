@@ -51,27 +51,51 @@ use scad_syntax::edit::{
 use viewer::{Viewport, ViewportResponse};
 
 use crate::elements::{PickMode, Picked};
+use crate::icons::Icon;
+use crate::look::{self, action};
 use crate::selection::{Provenance, Selection};
 use gizmo::{AXIS_COLORS, Drag, Gizmo, GizmoEvent, Handle, HandleKind};
 use object::{Axes, Frame, Object};
 
-/// The tools, in the order of the toolbar.
+/// The tools, in the order of the ribbon: those of a group are together.
 fn all() -> Vec<Box<dyn Tool>> {
     vec![
-        Box::new(insert::Insert::default()),
+        Box::new(insert::Insert::of(insert::Kind::Cube)),
+        Box::new(insert::Insert::of(insert::Kind::Cylinder)),
+        Box::new(insert::Insert::of(insert::Kind::Sphere)),
         Box::new(sketch::Sketch::default()),
-        Box::new(extrude::Extrude::default()),
         Box::new(drawing::EditDrawing::default()),
+        Box::new(extrude::Extrude::default()),
+        Box::new(push_pull::PushPull::default()),
+        Box::new(fillet::Fillet::default()),
+        Box::new(combine::Combine::default()),
+        Box::new(delete::Delete),
         Box::new(move_tool::Move::default()),
         Box::new(rotate::Rotate::default()),
         Box::new(scale::Scale::default()),
         Box::new(mirror::Mirror::default()),
         Box::new(duplicate::Duplicate::default()),
-        Box::new(combine::Combine::default()),
-        Box::new(push_pull::PushPull::default()),
-        Box::new(fillet::Fillet::default()),
-        Box::new(delete::Delete),
     ]
+}
+
+/// The groups of the ribbon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Solids,
+    Sketch,
+    Modify,
+    Transform,
+}
+
+impl Group {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Solids => "Solids",
+            Self::Sketch => "Sketch",
+            Self::Modify => "Modify",
+            Self::Transform => "Transform",
+        }
+    }
 }
 
 /// What a tool works on. The errors say why there is no such object, for the
@@ -214,8 +238,12 @@ struct Look {
 }
 
 trait Tool {
-    /// Name on the toolbar.
+    /// Name on the ribbon.
     fn label(&self) -> &'static str;
+
+    fn icon(&self) -> Icon;
+
+    fn group(&self) -> Group;
 
     /// What it does, in a sentence.
     fn hint(&self) -> &'static str;
@@ -371,7 +399,7 @@ impl Cached {
     }
 }
 
-/// The toolbar and the tool in use.
+/// The tools and the one in use.
 pub struct Tools {
     tools: Vec<Box<dyn Tool>>,
     active: Option<usize>,
@@ -521,35 +549,63 @@ impl Tools {
         self.cancel();
     }
 
-    /// The buttons of the tools; returns the one that was clicked.
-    pub fn toolbar(&self, ui: &mut egui::Ui, view: &ViewResult<'_>) -> Option<usize> {
+    /// How many buttons and groups [`Self::ribbon`] shows.
+    pub fn ribbon_size(&self) -> (usize, usize) {
+        let groups = self.tools.chunk_by(|a, b| a.group() == b.group());
+        (self.tools.len(), groups.count())
+    }
+
+    /// The buttons of the tools, in groups; returns the one that was clicked.
+    /// `compact` leaves out the names.
+    pub fn ribbon(&self, ui: &mut egui::Ui, view: &ViewResult<'_>, compact: bool) -> Option<usize> {
         let mut clicked = None;
-        for (index, tool) in self.tools.iter().enumerate() {
-            let active = self.is_current(index);
-            let reason = match (view, &self.cached) {
-                (Err(Blocked::Reason(reason)), _) => Some(reason.clone()),
-                (_, Some(cached)) => tool.availability(&cached.target(view.as_ref().ok())).err(),
-                (_, None) => None,
-            };
-            let mut hint = tool.hint().to_owned();
-            if let Some(key) = tool.key() {
-                hint.push_str(&format!(" ({})", key.name()));
-            }
-            let response = ui
-                .add_enabled(
-                    active || reason.is_none(),
-                    egui::Button::selectable(active, tool.label()),
-                )
-                .on_hover_text(&hint);
-            let response = match reason {
-                Some(reason) => response.on_disabled_hover_text(format!("{hint}\n{reason}")),
-                None => response,
-            };
-            if response.clicked() {
-                clicked = Some(index);
-            }
+        let mut index = 0;
+        for tools in self.tools.chunk_by(|a, b| a.group() == b.group()) {
+            look::ribbon_group(ui, tools[0].group().label(), compact, |ui| {
+                for tool in tools {
+                    if self.ribbon_button(ui, view, index, tool.as_ref(), compact) {
+                        clicked = Some(index);
+                    }
+                    index += 1;
+                }
+            });
         }
         clicked
+    }
+
+    fn ribbon_button(
+        &self,
+        ui: &mut egui::Ui,
+        view: &ViewResult<'_>,
+        index: usize,
+        tool: &dyn Tool,
+        compact: bool,
+    ) -> bool {
+        let active = self.is_current(index);
+        let reason = match (view, &self.cached) {
+            (Err(Blocked::Reason(reason)), _) => Some(reason.clone()),
+            (_, Some(cached)) => tool.availability(&cached.target(view.as_ref().ok())).err(),
+            (_, None) => None,
+        };
+        let title = match tool.key() {
+            Some(key) => format!("{} ({})", tool.label(), key.name()),
+            None => tool.label().to_owned(),
+        };
+        let explain = |ui: &mut egui::Ui| {
+            ui.set_max_width(280.0);
+            ui.strong(&title);
+            ui.label(tool.hint());
+            if let Some(reason) = &reason {
+                ui.weak(reason);
+            }
+        };
+        ui.add_enabled_ui(active || reason.is_none(), |ui| {
+            look::ribbon_button(ui, tool.icon(), tool.label(), active, compact)
+        })
+        .inner
+        .on_hover_ui(explain)
+        .on_disabled_hover_ui(explain)
+        .clicked()
     }
 
     /// The tool whose key was pressed. Not to be called while typing.
@@ -591,14 +647,13 @@ impl Tools {
         };
         let mut close = false;
         ui.horizontal(|ui| {
-            ui.strong(self.tools[index].label());
+            let tool = &self.tools[index];
+            look::title(ui, tool.icon(), tool.label());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = ui
-                    .small_button("Close")
-                    .on_hover_text("Leave the tool (Esc)")
-                    .clicked();
+                close = look::small_icon_button(ui, Icon::Close, "Leave the tool (Esc)").clicked();
             });
         });
+        ui.add_space(2.0);
         if close {
             self.leave();
             return ToolEvent::None;

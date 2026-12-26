@@ -6,9 +6,12 @@ mod customizer;
 mod editor;
 mod elements;
 mod history;
+mod icons;
+mod look;
 mod selection;
 mod settings;
 mod tools;
+mod tree;
 mod update;
 mod worker;
 
@@ -21,6 +24,7 @@ use render::{HeadlessGpu, OrbitCamera, Scene};
 
 pub const APP_NAME: &str = "OpenSCAD-Rust";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const USAGE: &str = "usage: app [file.scad|file.stl|file.3mf] | app --render-png <input.scad|.stl|.3mf> <output.png> [WIDTHxHEIGHT]";
 
 fn main() -> anyhow::Result<()> {
@@ -58,7 +62,7 @@ fn run_gui(initial: Option<PathBuf>) -> anyhow::Result<()> {
         .with_inner_size([1400.0, 900.0])
         .with_min_inner_size([640.0, 400.0])
         .with_drag_and_drop(true);
-    match eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+    match eframe::icon_data::from_png_bytes(ICON) {
         Ok(icon) => viewport = viewport.with_icon(Arc::new(icon)),
         Err(err) => log::warn!("Cannot decode application icon: {err}"),
     }

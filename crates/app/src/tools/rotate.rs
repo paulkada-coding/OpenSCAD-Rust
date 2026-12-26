@@ -7,8 +7,8 @@ use scad_syntax::edit::Transform;
 use super::gizmo::{Drag, Handle, HandleKind, snap};
 use super::object::{Axes, Frame, Object};
 use super::{
-    AXIS_NAMES, Change, Preview, STRETCHED, Target, Tool, axes_choice, axis_handles, math,
-    number_field, transformed,
+    AXIS_NAMES, Change, Group, Icon, Preview, STRETCHED, Target, Tool, action, axes_choice,
+    axis_handles, math, number_field, transformed,
 };
 
 #[derive(Default)]
@@ -54,6 +54,14 @@ impl Tool for Rotate {
         "Rotate"
     }
 
+    fn icon(&self) -> Icon {
+        Icon::Rotate
+    }
+
+    fn group(&self) -> Group {
+        Group::Transform
+    }
+
     fn hint(&self) -> &'static str {
         "Turn the object with the rings or by typing the angle"
     }
@@ -82,7 +90,7 @@ impl Tool for Rotate {
             return false;
         }
         let ready = self.degrees != 0.0;
-        ui.add_enabled(ready, egui::Button::new("Rotate")).clicked() || (entered && ready)
+        action(ui, ready, "Rotate").clicked() || (entered && ready)
     }
 
     fn handles(&self, target: &Target<'_>) -> Vec<Handle> {

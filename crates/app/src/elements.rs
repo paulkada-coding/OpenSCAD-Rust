@@ -17,6 +17,8 @@ use render::wgpu;
 use viewer::Viewport;
 
 use crate::app::info_row;
+use crate::icons::Icon;
+use crate::look;
 use crate::selection::Selection;
 
 /// How near an edge the pointer must be, in screen points.
@@ -36,11 +38,11 @@ pub enum PickMode {
 impl PickMode {
     const ALL: [Self; 3] = [Self::Code, Self::Face, Self::Edge];
 
-    fn label(self) -> &'static str {
+    fn icon(self) -> Icon {
         match self {
-            Self::Code => "Code",
-            Self::Face => "Face",
-            Self::Edge => "Edge",
+            Self::Code => Icon::SelectObject,
+            Self::Face => Icon::SelectFace,
+            Self::Edge => Icon::SelectEdge,
         }
     }
 
@@ -54,7 +56,7 @@ impl PickMode {
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Code => "Click the model to find the code that made it (1)",
+            Self::Code => "Select objects, and the code that made them (1)",
             Self::Face => "Select faces and measure them (2)",
             Self::Edge => "Select edges and measure them (3)",
         }
@@ -796,17 +798,17 @@ impl Elements {
         true
     }
 
-    /// The selector above the viewport; returns the newly chosen mode.
+    /// The buttons that choose what clicks select; returns the newly chosen
+    /// mode.
     pub fn mode_ui(&self, ui: &mut egui::Ui) -> Option<PickMode> {
-        let mut mode = self.mode;
-        ui.horizontal(|ui| {
-            ui.label("Select:");
-            for choice in PickMode::ALL {
-                ui.selectable_value(&mut mode, choice, choice.label())
-                    .on_hover_text(choice.hint());
+        let mut chosen = None;
+        for mode in PickMode::ALL {
+            let selected = mode == self.mode;
+            if look::icon_button(ui, mode.icon(), selected, mode.hint()).clicked() && !selected {
+                chosen = Some(mode);
             }
-        });
-        (mode != self.mode).then_some(mode)
+        }
+        chosen
     }
 
     /// The mode chosen with the keys 1, 2, 3, to be called when no text field
@@ -826,7 +828,7 @@ impl Elements {
     pub fn panel_ui(&self, ui: &mut egui::Ui, code: Option<&Selection>, most: usize) -> bool {
         let mut clear = false;
         ui.horizontal(|ui| {
-            ui.strong("Selection");
+            crate::look::title(ui, crate::icons::Icon::SelectObject, "Selection");
             if self.has_selection() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     clear = ui

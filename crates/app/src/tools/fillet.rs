@@ -15,7 +15,9 @@ use eframe::egui::{self, Color32, DragValue, Key};
 use scad_syntax::edit::text_change;
 
 use super::gizmo::{Drag, Handle, HandleKind, snap};
-use super::{Change, Follow, Preview, Target, Tool, millimeters, number_field};
+use super::{
+    Change, Follow, Group, Icon, Preview, Target, Tool, action, millimeters, number_field,
+};
 use crate::elements::PickMode;
 use plan::{Analysis, Plan, analyze};
 
@@ -91,6 +93,14 @@ impl Fillet {
 impl Tool for Fillet {
     fn label(&self) -> &'static str {
         "Fillet"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Fillet
+    }
+
+    fn group(&self) -> Group {
+        Group::Modify
     }
 
     fn hint(&self) -> &'static str {
@@ -198,7 +208,7 @@ impl Tool for Fillet {
             (Shape::Chamfer, n) => format!("Bevel {n} edges"),
         };
         let ready = self.size > 0.0 && !too_large;
-        let apply = ui.add_enabled(ready, egui::Button::new(text)).clicked() || (entered && ready);
+        let apply = action(ui, ready, &text).clicked() || (entered && ready);
         if apply {
             // Not the end of a drag.
             self.before = None;

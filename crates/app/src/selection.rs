@@ -7,7 +7,7 @@
 //! first); every triangle produced through that code is highlighted, so
 //! picking a statement inside a module shows all of its instances.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -317,11 +317,24 @@ impl Provenance {
 
     /// The selection of a statement of `path`: the first object it made.
     pub fn select_statement(&self, path: &Path, range: TextRange) -> Option<Selection> {
-        let place = Place {
+        self.select_through(path, &[], range)
+    }
+
+    /// Like [`Self::select_statement`], for a statement reached through these
+    /// others (calls of modules) of the same file.
+    pub fn select_through(
+        &self,
+        path: &Path,
+        through: &[TextRange],
+        range: TextRange,
+    ) -> Option<Selection> {
+        let at = |range: TextRange| Place {
             path: path.to_path_buf(),
             range,
         };
-        let chain = self.best_chain(&[], &place)?;
+        let place = at(range);
+        let wanted: Vec<Option<Place>> = through.iter().map(|r| Some(at(*r))).collect();
+        let chain = self.best_chain(&wanted, &place)?;
         let links = self.links(chain)?;
         Some(Selection {
             level: links.iter().position(|l| l.place() == place)?,
@@ -413,6 +426,17 @@ impl Provenance {
             index = self.occurrences.get(i as usize).and_then(|o| o.parent);
         }
         false
+    }
+
+    /// The statements of the file at `path` that were evaluated, also those
+    /// that left nothing in the model. `None` when nothing in the model comes
+    /// from that file.
+    pub fn evaluated(&self, path: &Path) -> Option<HashSet<TextRange>> {
+        let known = self.locations.iter().find(|(_, l)| l.path == path)?;
+        let file = known.0.file;
+        let sources = self.occurrences.iter().map(|o| o.source);
+        let here = sources.filter(|source| source.file == file);
+        Some(here.map(text_range).collect())
     }
 
     /// The code of something that was evaluated.
@@ -554,7 +578,7 @@ pub enum SelectionEvent {
 pub fn selection_ui(ui: &mut egui::Ui, selection: Option<&Selection>) -> SelectionEvent {
     let mut event = SelectionEvent::None;
     ui.horizontal(|ui| {
-        ui.strong("Selection");
+        crate::look::title(ui, crate::icons::Icon::SelectObject, "Selection");
         if selection.is_some() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui

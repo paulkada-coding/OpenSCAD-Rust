@@ -25,9 +25,64 @@ pub enum PanelSide {
     Left,
 }
 
+/// Light or dark colors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Colors {
+    /// Those of Windows.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Colors {
+    pub fn preference(self) -> egui::ThemePreference {
+        match self {
+            Self::System => egui::ThemePreference::System,
+            Self::Light => egui::ThemePreference::Light,
+            Self::Dark => egui::ThemePreference::Dark,
+        }
+    }
+}
+
+/// What a side panel shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tab {
+    /// The tree of the objects.
+    Model,
+    Code,
+    Properties,
+    Parameters,
+}
+
+/// The panels around the 3D view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub left: bool,
+    pub right: bool,
+    pub console: bool,
+    pub left_tab: Tab,
+    pub right_tab: Tab,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            left: true,
+            right: true,
+            console: false,
+            left_tab: Tab::Model,
+            right_tab: Tab::Properties,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub colors: Colors,
+    pub layout: Layout,
     pub frame_rate: FrameRate,
     pub customizer_side: PanelSide,
     /// Re-render the model while typing, without saving.
@@ -39,6 +94,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            colors: Colors::default(),
+            layout: Layout::default(),
             frame_rate: FrameRate::default(),
             customizer_side: PanelSide::default(),
             live_preview: true,
@@ -59,6 +116,17 @@ impl Settings {
 pub fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings) {
     ui.heading("Display");
     ui.add_space(4.0);
+    ui.label("Colors");
+    ui.horizontal(|ui| {
+        for (colors, name) in [
+            (Colors::System, "Like Windows"),
+            (Colors::Light, "Light"),
+            (Colors::Dark, "Dark"),
+        ] {
+            ui.radio_value(&mut settings.colors, colors, name);
+        }
+    });
+    ui.add_space(8.0);
     ui.label("Frame rate");
     ui.radio_value(
         &mut settings.frame_rate,
@@ -91,13 +159,17 @@ pub fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings) {
     ui.add_space(4.0);
     ui.heading("Layout");
     ui.add_space(4.0);
-    ui.label("Parameters panel position");
+    ui.label("Side of the Parameters tab");
     ui.radio_value(
         &mut settings.customizer_side,
         PanelSide::Right,
-        "Right (recommended)",
+        "Right, next to the properties",
     );
-    ui.radio_value(&mut settings.customizer_side, PanelSide::Left, "Left");
+    ui.radio_value(
+        &mut settings.customizer_side,
+        PanelSide::Left,
+        "Left, next to the model and the code",
+    );
 
     ui.add_space(12.0);
     ui.separator();
@@ -135,5 +207,7 @@ mod tests {
         assert_eq!(parsed.customizer_side, PanelSide::Left);
         assert!(!parsed.live_preview);
         assert!(parsed.check_updates_at_startup);
+        assert_eq!(parsed.colors, Colors::System);
+        assert_eq!(parsed.layout, Layout::default());
     }
 }

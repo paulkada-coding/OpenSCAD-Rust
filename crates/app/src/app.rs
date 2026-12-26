@@ -21,9 +21,12 @@ use scad_syntax::edit::{TextEdit, apply_edits, text_change};
 use crate::customizer::{self, CustomizerEvent, CustomizerState, PersistedCustomizer};
 use crate::editor::{self, Editor, EditorEvent};
 use crate::elements::{Click, Elements, PickMode};
+use crate::icons::Icon;
+use crate::look;
 use crate::selection::{self, Provenance, Selection, SelectionEvent};
-use crate::settings::{self, FrameRate, PanelSide, Settings};
+use crate::settings::{self, FrameRate, Layout, PanelSide, Settings, Tab};
 use crate::tools::{Blocked, Change, ToolEvent, Tools, View, ViewResult};
+use crate::tree::{self, Tree};
 use crate::update::{self, InstallMode, UpdateEvent, UpdateManager, UpdatePersistence};
 use crate::worker::{ConsoleLine, JobResult, LineKind, Worker, modified_time};
 use viewer::{PickRay, Viewport, ViewportResponse};
@@ -44,12 +47,19 @@ const CLEAR_SELECTION: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE,
 
 /// How often open files are checked for changes on disk.
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
-/// Smallest widths, in points: of the editor, of the model panel, of the
-/// parameters, and of the 3D view while the panels can still shrink.
-const EDITOR_MIN: f32 = 200.0;
-const MODEL_MIN: f32 = 240.0;
-const PARAMETERS_MIN: f32 = 240.0;
+/// Smallest widths, in points: of the panels at the sides, and of the 3D view
+/// while the panels can still shrink.
+const LEFT_MIN: f32 = 200.0;
+const RIGHT_MIN: f32 = 240.0;
 const VIEW_MIN: f32 = 340.0;
+/// Side of the view cube.
+const CUBE: f32 = 116.0;
+/// Width of the settings of a tool.
+const CARD_WIDTH: f32 = 248.0;
+/// Height of the bar on the 3D view, with the space around it.
+const BAR: f32 = 52.0;
+/// Between what floats on the 3D view and its border.
+const GAP: f32 = 8.0;
 
 /// What File → Export writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,11 +215,9 @@ pub struct ViewerApp {
     document: Option<Document>,
     customizer: Option<CustomizerState>,
     persisted_customizer: PersistedCustomizer,
-    show_customizer: bool,
+    tree: Tree,
     loading_mesh: Option<PendingMesh>,
     console: Vec<ConsoleLine>,
-    show_console: bool,
-    show_editor: bool,
     /// Asking whether to save the code before opening another file or quitting.
     unsaved_prompt: Option<AfterUnsaved>,
     /// The user chose to quit without saving (or saved).
@@ -220,6 +228,8 @@ pub struct ViewerApp {
     settings: Settings,
     settings_open: bool,
     about_open: bool,
+    mouse_help_open: bool,
+    logo: Option<egui::TextureHandle>,
     update: UpdateManager,
 }
 
@@ -234,6 +244,7 @@ impl ViewerApp {
         log::info!("GPU: {gpu_name}");
 
         let settings = Settings::load(cc.storage);
+        look::apply(&cc.egui_ctx);
         let mut update = UpdateManager::new(UpdatePersistence::load(cc.storage));
         if settings.check_updates_at_startup {
             update.maybe_start_startup_check(&cc.egui_ctx);
@@ -248,11 +259,9 @@ impl ViewerApp {
             document: None,
             customizer: None,
             persisted_customizer: PersistedCustomizer::load(cc.storage),
-            show_customizer: true,
+            tree: Tree::default(),
             loading_mesh: None,
             console: Vec::new(),
-            show_console: true,
-            show_editor: true,
             unsaved_prompt: None,
             close_confirmed: false,
             last_watch: Instant::now(),
@@ -261,6 +270,8 @@ impl ViewerApp {
             settings,
             settings_open: false,
             about_open: false,
+            mouse_help_open: false,
+            logo: load_logo(&cc.egui_ctx),
             update,
         };
         if let Some(path) = initial {
@@ -310,6 +321,7 @@ impl ViewerApp {
         ));
         self.document = Some(Document::new(path, DocumentKind::Scad, Some(editor)));
         self.viewport.clear(&self.render_state.device);
+        self.tree.clear();
         // An empty file is seen from the default point of view.
         self.viewport.fit();
         self.elements.model_changed();
@@ -494,7 +506,7 @@ impl ViewerApp {
         let Some(output) = result.output else {
             // Keep showing the last good geometry while the file is fixed.
             self.status = Status::Error(format!("{name}: error, see console"));
-            self.show_console = true;
+            self.settings.layout.console = true;
             return;
         };
         doc.timings = Some((result.eval_time, result.mesh_time));
@@ -693,6 +705,21 @@ impl ViewerApp {
             self.status = Status::Info("No source information for this part of the model".into());
             return;
         };
+        if whole_objects
+            && (!extend || doc.selection.is_none())
+            && let Some(provenance) = &doc.provenance
+        {
+            selection.level =
+                provenance.object_level(doc.selection.as_ref(), &selection, &doc.path);
+        }
+        self.select(selection, extend);
+    }
+
+    /// Selects some code of the model; with `extend`, as the second object.
+    fn select(&mut self, mut selection: Selection, extend: bool) {
+        let Some(doc) = &mut self.document else {
+            return;
+        };
         let first = doc.selection.as_mut().filter(|_| extend);
         let extends = first.is_some();
         if let Some(first) = first {
@@ -704,9 +731,6 @@ impl ViewerApp {
             first.level = level;
             first.chosen = true;
             selection.level = level;
-        } else if whole_objects && let Some(provenance) = &doc.provenance {
-            selection.level =
-                provenance.object_level(doc.selection.as_ref(), &selection, &doc.path);
         }
         let link = selection.current();
         self.status = Status::Info(format!(
@@ -722,6 +746,42 @@ impl ViewerApp {
             doc.second = None;
         }
         self.update_highlight(true);
+    }
+
+    /// A row of the tree was clicked: selects its code, or that of the nearest
+    /// row around it that made something.
+    fn select_row(&mut self, targets: &[tree::Target], extend: bool) {
+        // In the other modes the code is that of the selected face or edge.
+        if self.elements.mode() != PickMode::Code {
+            self.set_pick_mode(PickMode::Code);
+        }
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let current = |editor: &Editor| doc.evaluated_revision == editor.revision();
+        if !doc.editor.as_ref().is_some_and(current) {
+            return;
+        }
+        let find = |t: &tree::Target| {
+            let provenance = doc.provenance.as_ref()?;
+            provenance.select_through(&doc.path, &t.through, t.range)
+        };
+        let found = targets
+            .iter()
+            .enumerate()
+            .find_map(|(i, t)| Some((i, find(t)?)));
+        let exact = matches!(found, Some((0, _)));
+        if let Some((_, selection)) = found {
+            self.select(selection, extend);
+        }
+        // Code without a shape of its own in the model, as the drawing inside
+        // an extrusion, is shown in the editor.
+        if !exact
+            && let Some(target) = targets.first()
+            && let Some(editor) = self.document.as_mut().and_then(|d| d.editor.as_mut())
+        {
+            editor.show_picked(Some(target.range.into()), true);
+        }
     }
 
     fn handle_selection_event(&mut self, event: SelectionEvent) {
@@ -1118,8 +1178,103 @@ impl ViewerApp {
 
     // -------------------------------------------------------------------- UI
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+    /// The menus, the commands on the file, its name, and the panels to show.
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
+            if let Some(logo) = &self.logo {
+                ui.image((logo.id(), egui::Vec2::splat(20.0)));
+            }
+            self.menus(ui);
+            ui.separator();
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let editor = self.document.as_ref().and_then(|d| d.editor.as_ref());
+            let (can_undo, can_redo) =
+                editor.map_or((false, false), |e| (e.can_undo(), e.can_redo()));
+            let can_save = self.has_unsaved_code();
+            let mut clicked =
+                |icon: Icon, name: &str, shortcut: &KeyboardShortcut, enabled: bool| {
+                    let name = format!("{name} ({})", ui.ctx().format_shortcut(shortcut));
+                    ui.add_enabled_ui(enabled, |ui| look::icon_button(ui, icon, false, &name))
+                        .inner
+                        .clicked()
+                };
+            let new = clicked(Icon::New, "New", &NEW, true);
+            let open = clicked(Icon::Open, "Open", &OPEN, true);
+            let save = clicked(Icon::Save, "Save", &SAVE, can_save);
+            let undo = clicked(Icon::Undo, "Undo", &UNDO, can_undo);
+            let redo = clicked(Icon::Redo, "Redo", &REDO, can_redo);
+            if new {
+                self.new_dialog(ui.ctx());
+            }
+            if open {
+                self.open_dialog(ui.ctx());
+            }
+            if save {
+                self.save();
+            }
+            if undo || redo {
+                self.undo_or_redo(undo);
+            }
+            ui.separator();
+            let file = self.document.as_ref().map(|d| (d.path.as_path(), can_save));
+            let layout = &mut self.settings.layout;
+            if window_controls(ui, layout, file) {
+                self.settings_open = !self.settings_open;
+            }
+        });
+    }
+
+    /// The commands that make and change the model, and the exports.
+    fn ribbon(&mut self, ui: &mut egui::Ui) {
+        const EXPORTS: usize = 2;
+        let (buttons, groups) = self.tools.ribbon_size();
+        // Each group has a line after it, with its space.
+        let needed =
+            |button: f32| (buttons + EXPORTS) as f32 * (button + 1.0) + (groups + 1) as f32 * 13.0;
+        let compact = ui.available_width() < needed(look::RIBBON_BUTTON.x);
+        let mut chosen = None;
+        let mut export = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("ribbon")
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let view = view_of(self.document.as_ref(), &self.elements);
+                    self.tools.update(&view);
+                    chosen = self.tools.ribbon(ui, &view, compact);
+                    let has_solid = self.document.as_ref().is_some_and(|d| d.solid.is_some());
+                    look::ribbon_group(ui, "Export", compact, |ui| {
+                        ui.add_enabled_ui(has_solid, |ui| {
+                            ui.spacing_mut().item_spacing.x = 1.0;
+                            if look::ribbon_button(ui, Icon::Export3mf, "3MF", false, compact)
+                                .on_hover_text(
+                                    "Export for a slicer: millimeters, with the colors \
+                                     (Ctrl+Shift+E)",
+                                )
+                                .clicked()
+                            {
+                                export = Some(ExportFormat::ThreeMf);
+                            }
+                            if look::ribbon_button(ui, Icon::ExportStl, "STL", false, compact)
+                                .on_hover_text("Export a binary STL (Ctrl+E)")
+                                .clicked()
+                            {
+                                export = Some(ExportFormat::Stl(StlFormat::Binary));
+                            }
+                        });
+                    });
+                });
+            });
+        if let Some(index) = chosen {
+            self.choose_tool(index);
+        }
+        if let Some(format) = export {
+            self.export_dialog(format);
+        }
+    }
+
+    fn menus(&mut self, ui: &mut egui::Ui) {
+        {
             ui.menu_button("File", |ui| {
                 let shortcut = ui.ctx().format_shortcut(&NEW);
                 if ui
@@ -1241,9 +1396,10 @@ impl ViewerApp {
                     self.viewport.set_style(style);
                 }
                 ui.separator();
-                ui.checkbox(&mut self.show_editor, "Editor");
-                ui.checkbox(&mut self.show_customizer, "Parameters");
-                ui.checkbox(&mut self.show_console, "Console");
+                let layout = &mut self.settings.layout;
+                ui.checkbox(&mut layout.left, "Model and code");
+                ui.checkbox(&mut layout.right, "Properties and parameters");
+                ui.checkbox(&mut layout.console, "Console");
             });
 
             ui.menu_button("Help", |ui| {
@@ -1276,12 +1432,15 @@ impl ViewerApp {
                     self.update.start_manual_check(ui.ctx());
                     self.status = Status::Info("Checking for updates…".into());
                 }
+                if ui.button("Mouse and keyboard").clicked() {
+                    self.mouse_help_open = true;
+                }
                 ui.separator();
                 if ui.button(format!("About {}", crate::APP_NAME)).clicked() {
                     self.about_open = true;
                 }
             });
-        });
+        }
     }
 
     fn customizer_panel(&mut self, ui: &mut egui::Ui) {
@@ -1344,93 +1503,301 @@ impl ViewerApp {
         }
     }
 
-    fn model_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Model");
-        ui.add_space(4.0);
-        let Some(doc) = &self.document else {
-            ui.label("No model loaded.");
-            ui.add_space(8.0);
-            ui.weak(
-                "Drop a .scad or .stl file into the window, or use File → Open. File → New starts \
-                 an empty model.",
-            );
+    /// The tabs of a side, given that the code and the parameters exist.
+    fn tabs_of(&self, side: PanelSide) -> Vec<(Tab, Icon, &'static str)> {
+        let mut tabs = match side {
+            PanelSide::Left => vec![
+                (Tab::Model, Icon::Tree, "Model"),
+                (Tab::Code, Icon::Code, "Code"),
+            ],
+            PanelSide::Right => vec![(Tab::Properties, Icon::Ruler, "Properties")],
+        };
+        if self.customizer.is_some() && self.settings.customizer_side == side {
+            tabs.push((Tab::Parameters, Icon::Parameters, "Parameters"));
+        }
+        tabs
+    }
+
+    /// One of the panels at the sides of the 3D view.
+    fn side_panel(&mut self, ui: &mut egui::Ui, side: PanelSide) {
+        let tabs = self.tabs_of(side);
+        let layout = &mut self.settings.layout;
+        let current = match side {
+            PanelSide::Left => &mut layout.left_tab,
+            PanelSide::Right => &mut layout.right_tab,
+        };
+        if !tabs.iter().any(|(tab, ..)| tab == current) {
+            *current = tabs[0].0;
+        }
+        look::tabs(ui, current, &tabs);
+        match *current {
+            Tab::Model => self.tree_panel(ui),
+            Tab::Code => self.editor_panel(ui),
+            Tab::Parameters => self.customizer_panel(ui),
+            Tab::Properties => {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.properties_panel(ui));
+            }
+        }
+    }
+
+    fn tree_panel(&mut self, ui: &mut egui::Ui) {
+        let Some((doc, editor)) = self
+            .document
+            .as_ref()
+            .and_then(|d| Some((d, d.editor.as_ref()?)))
+        else {
             return;
         };
+        // Of the same code as the rows.
+        if doc.pending.is_none()
+            && !doc.failed
+            && doc.evaluated_revision == editor.revision()
+            && let Some(provenance) = &doc.provenance
+        {
+            self.tree.update(editor.text(), editor.revision());
+            self.tree.evaluated(doc.generation, provenance, &doc.path);
+        }
+        let clicked = self
+            .tree
+            .ui(ui, editor.text(), editor.revision(), doc.selection.as_ref());
+        if let Some(targets) = clicked {
+            let extend = ui.input(|i| i.modifiers.shift);
+            self.select_row(&targets, extend);
+        }
+    }
 
+    fn properties_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = &self.document else {
+            ui.weak("No model loaded.");
+            return;
+        };
+        let mut event = SelectionEvent::None;
+        if self.elements.mode() != PickMode::Code {
+            if doc.solid.is_some() {
+                // With a tool, Shift chooses what the tool works on.
+                let most = if self.tools.is_active() { 1 } else { 2 };
+                if self.elements.panel_ui(ui, doc.selection.as_ref(), most) {
+                    event = SelectionEvent::Clear;
+                }
+                ui.add_space(10.0);
+                ui.separator();
+            }
+        } else if doc.kind == DocumentKind::Scad && doc.model().is_some() {
+            event = selection::selection_ui(ui, doc.selection.as_ref());
+            ui.add_space(10.0);
+            ui.separator();
+        }
+
+        ui.horizontal(|ui| look::title(ui, Icon::Box, "Model"));
         egui::Grid::new("model_info")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                info_row(ui, "File", file_name(&doc.path))
-                    .on_hover_text(doc.path.display().to_string());
                 if let Some(stats) = &doc.stats {
                     let size = stats.bounds.size();
-                    info_row(ui, "Type", if doc.is_planar { "2D" } else { "3D" });
-                    info_row(ui, "Triangles", stats.triangles.to_string());
-                    info_row(ui, "Vertices", stats.vertices.to_string());
                     let size = format!("{:.2} × {:.2} × {:.2} mm", size.x, size.y, size.z);
                     info_row(ui, "Size", size);
-                    info_row(ui, "Min", format_point(stats.bounds.min));
-                    info_row(ui, "Max", format_point(stats.bounds.max));
                     if let Some(volume) = stats.volume {
                         info_row(ui, "Volume", format!("{volume:.2} mm³"));
                     }
                     info_row(ui, "Surface", format!("{:.2} mm²", stats.area));
+                    info_row(ui, "Min", format_point(stats.bounds.min));
+                    info_row(ui, "Max", format_point(stats.bounds.max));
+                    info_row(ui, "Type", if doc.is_planar { "2D" } else { "3D" });
+                    info_row(ui, "Triangles", stats.triangles.to_string());
+                    info_row(ui, "Vertices", stats.vertices.to_string());
                 }
                 if let Some((eval, mesh)) = doc.timings {
                     info_row(ui, "Evaluation", format!("{} ms", eval.as_millis()));
                     info_row(ui, "Geometry", format!("{} ms", mesh.as_millis()));
                 }
             });
-
-        let mut tool_event = ToolEvent::None;
-        if self.tools.is_active() {
-            ui.add_space(12.0);
-            ui.separator();
-            let view = view_of(Some(doc), &self.elements);
-            self.tools.update(&view);
-            tool_event = self.tools.panel(ui, &view);
-        }
-
-        let mut event = SelectionEvent::None;
-        if self.elements.mode() != PickMode::Code {
-            if doc.solid.is_some() {
-                ui.add_space(12.0);
-                ui.separator();
-                // With a tool, Shift chooses what the tool works on.
-                let most = if self.tools.is_active() { 1 } else { 2 };
-                if self.elements.panel_ui(ui, doc.selection.as_ref(), most) {
-                    event = SelectionEvent::Clear;
-                }
-            }
-        } else if doc.kind == DocumentKind::Scad && doc.model().is_some() {
-            ui.add_space(12.0);
-            ui.separator();
-            event = selection::selection_ui(ui, doc.selection.as_ref());
-        }
-
-        ui.add_space(12.0);
-        ui.separator();
-        if doc.kind == DocumentKind::Scad {
-            ui.weak(
-                "The model follows the code as you type. Changes saved by another editor are \
-                 loaded automatically.",
-            );
-            ui.add_space(4.0);
-        }
-        ui.weak(
-            "Left: orbit · Right/middle or Shift: pan · Wheel: zoom · Double-click or F: fit · \
-             Click: select · Shift+click: select a second object",
-        );
         self.handle_selection_event(event);
-        self.handle_tool_event(tool_event);
+    }
+
+    // ------------------------------------------------------ on the 3D view
+
+    /// What clicks select, and how the model is shown. Returns the newly
+    /// chosen selection mode.
+    fn view_bar(&mut self, ctx: &egui::Context, rect: egui::Rect) -> Option<PickMode> {
+        egui::Area::new(egui::Id::unique("view_bar"))
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(rect.center_top() + egui::vec2(0.0, GAP))
+            .constrain_to(rect)
+            .show(ctx, |ui| {
+                look::card(ui)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let mode = self.elements.mode_ui(ui);
+                            ui.separator();
+                            if look::icon_button(ui, Icon::Fit, false, "Fit to view (F)").clicked()
+                            {
+                                self.viewport.fit();
+                            }
+                            let (icon, other, name) = match self.viewport.projection() {
+                                Projection::Perspective => (
+                                    Icon::Perspective,
+                                    Projection::Orthographic,
+                                    "Perspective: click for orthographic",
+                                ),
+                                Projection::Orthographic => (
+                                    Icon::Orthographic,
+                                    Projection::Perspective,
+                                    "Orthographic: click for perspective",
+                                ),
+                            };
+                            if look::icon_button(ui, icon, false, name).clicked() {
+                                self.viewport.set_projection(other);
+                            }
+                            ui.separator();
+                            let mut style = self.viewport.style();
+                            for (icon, name, shown) in [
+                                (Icon::Grid, "Grid", &mut style.show_grid),
+                                (Icon::Axes, "Axes", &mut style.show_axes),
+                                (Icon::Edges, "Edges", &mut style.show_edges),
+                            ] {
+                                if look::icon_button(ui, icon, *shown, name).clicked() {
+                                    *shown = !*shown;
+                                }
+                            }
+                            if style != self.viewport.style() {
+                                self.viewport.set_style(style);
+                            }
+                            mode
+                        })
+                        .inner
+                    })
+                    .inner
+            })
+            .inner
+    }
+
+    fn view_cube(&mut self, ctx: &egui::Context, rect: egui::Rect) {
+        let card = if self.tools.is_active() {
+            CARD_WIDTH + 2.0 * GAP
+        } else {
+            0.0
+        };
+        if rect.width() < card + CUBE + 3.0 * GAP || rect.height() < BAR + CUBE + GAP {
+            return;
+        }
+        // Beside the bar, or under it when there is no room.
+        let top = if rect.width() < 560.0 { BAR } else { GAP };
+        egui::Area::new(egui::Id::unique("view_cube"))
+            .fixed_pos(rect.right_top() + egui::vec2(-CUBE - GAP, top))
+            .show(ctx, |ui| self.viewport.view_cube(ui, CUBE));
+    }
+
+    /// The settings of the tool in use, on the left of the 3D view.
+    fn tool_card(&mut self, ctx: &egui::Context, rect: egui::Rect) -> ToolEvent {
+        if !self.tools.is_active() {
+            return ToolEvent::None;
+        }
+        let view = view_of(self.document.as_ref(), &self.elements);
+        self.tools.update(&view);
+        egui::Area::new(egui::Id::unique("tool_card"))
+            .fixed_pos(rect.left_top() + egui::vec2(GAP, BAR))
+            .show(ctx, |ui| {
+                look::card(ui)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        ui.set_width(CARD_WIDTH.min(rect.width() - 40.0));
+                        // An area offers the height it had before: the settings
+                        // of a longer tool would stay cut.
+                        let most = (rect.height() - BAR - 36.0).max(60.0);
+                        ui.set_max_height(most);
+                        egui::ScrollArea::vertical()
+                            .max_height(most)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| self.tools.panel(ui, &view))
+                            .inner
+                    })
+                    .inner
+            })
+            .inner
+    }
+
+    /// What to do first, while no file is open.
+    fn welcome(&mut self, ctx: &egui::Context, rect: egui::Rect) {
+        egui::Area::new(egui::Id::unique("welcome"))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .fixed_pos(rect.center())
+            .constrain_to(rect)
+            .show(ctx, |ui| {
+                look::card(ui).inner_margin(24).show(ui, |ui| {
+                    ui.set_width(260.0);
+                    ui.vertical_centered(|ui| {
+                        if let Some(logo) = &self.logo {
+                            ui.image((logo.id(), egui::Vec2::splat(72.0)));
+                        }
+                        ui.add_space(4.0);
+                        ui.heading(crate::APP_NAME);
+                        ui.add_space(12.0);
+                        if look::action(ui, true, "New model").clicked() {
+                            self.new_dialog(ctx);
+                        }
+                        let size = egui::vec2(ui.available_width(), 26.0);
+                        let open = egui::Button::new((
+                            egui::Atom::grow(),
+                            "Open a file…",
+                            egui::Atom::grow(),
+                        ))
+                        .min_size(size);
+                        if ui.add(open).clicked() {
+                            self.open_dialog(ctx);
+                        }
+                        ui.add_space(8.0);
+                        ui.weak("Or drop a .scad, .stl, .off or .3mf file here.");
+                    });
+                });
+            });
+    }
+
+    fn mouse_help(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Mouse and keyboard")
+            .open(&mut self.mouse_help_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("mouse_help")
+                    .num_columns(2)
+                    .spacing([20.0, 6.0])
+                    .show(ui, |ui| {
+                        for (keys, what) in [
+                            ("Left button", "Turn the view"),
+                            ("Right or middle button, Shift+left", "Move the view"),
+                            ("Wheel", "Zoom"),
+                            ("Double click, F", "Fit to view"),
+                            ("View cube", "Look from a side, an edge or a corner"),
+                            ("Click", "Select"),
+                            ("Shift+click", "Select a second one"),
+                            ("1, 2, 3", "Select objects, faces, edges"),
+                            ("K, G, E", "Sketch, edit drawing, extrude"),
+                            ("P", "Push or pull a face"),
+                            ("M, R, S, D", "Move, rotate, scale, duplicate"),
+                            ("Delete", "Delete the object"),
+                            ("Esc", "One step back, or clear the selection"),
+                            ("F5", "Compute the model again"),
+                        ] {
+                            ui.strong(keys);
+                            ui.label(what);
+                            ui.end_row();
+                        }
+                    });
+            });
     }
 
     fn console_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.strong("Console");
+            look::title(ui, Icon::Console, "Console");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Clear").clicked() {
+                if look::small_icon_button(ui, Icon::Close, "Close the console").clicked() {
+                    self.settings.layout.console = false;
+                }
+                if look::small_icon_button(ui, Icon::Trash, "Clear the messages").clicked() {
                     self.console.clear();
                 }
             });
@@ -1655,12 +2022,19 @@ impl ViewerApp {
             .resizable(false)
             .default_width(360.0)
             .show(ctx, |ui| {
-                ui.heading(format!("{} v{}", crate::APP_NAME, crate::APP_VERSION));
+                ui.horizontal(|ui| {
+                    if let Some(logo) = &self.logo {
+                        ui.image((logo.id(), egui::Vec2::splat(48.0)));
+                    }
+                    ui.heading(format!("{} v{}", crate::APP_NAME, crate::APP_VERSION));
+                });
                 ui.add_space(4.0);
                 ui.label(env!("CARGO_PKG_DESCRIPTION"));
                 ui.add_space(8.0);
                 ui.label("License: GPL-3.0-or-later");
                 ui.hyperlink_to(update::repository_url(), update::repository_url());
+                ui.add_space(8.0);
+                ui.weak(format!("Graphics: {}", self.gpu_name));
             });
         self.about_open = open;
     }
@@ -1676,7 +2050,30 @@ impl ViewerApp {
         }
     }
 
-    fn status_bar(&self, ui: &mut egui::Ui) {
+    /// Shows or hides the console; says how many problems are in it.
+    fn console_button(&mut self, ui: &mut egui::Ui) {
+        let count = |kind: LineKind| self.console.iter().filter(|l| l.kind == kind).count();
+        let (errors, warnings) = (count(LineKind::Error), count(LineKind::Warning));
+        let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        let (icon, name) = if errors > 0 {
+            (Icon::Error, plural(errors, "error"))
+        } else if warnings > 0 {
+            (Icon::Warning, plural(warnings, "warning"))
+        } else {
+            (Icon::Console, "Console".to_owned())
+        };
+        let shown = &mut self.settings.layout.console;
+        ui.scope(|ui| {
+            if look::button(ui, icon, &name, *shown)
+                .on_hover_text("Show or hide the messages of the model")
+                .clicked()
+            {
+                *shown = !*shown;
+            }
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let downloading = self.update.download_status_text();
             let busy = downloading.is_some()
@@ -1686,26 +2083,43 @@ impl ViewerApp {
             if busy {
                 ui.spinner();
             }
-            if let Some(text) = downloading {
-                ui.label(text);
-                if ui.small_button("Cancel").clicked() {
-                    self.update.cancel_download();
-                }
-            } else {
-                match &self.status {
-                    Status::Info(text) => {
-                        ui.label(text);
-                    }
-                    Status::Error(text) => {
-                        ui.colored_label(ui.visuals().error_fg_color, text);
-                    }
-                }
-            }
+            // From the right, so that a long message leaves room for the rest.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(&self.gpu_name);
+                self.console_button(ui);
+                if let Some(stats) = self.document.as_ref().and_then(|d| d.stats.as_ref()) {
+                    let size = stats.bounds.size();
+                    ui.weak(format!("{:.1} × {:.1} × {:.1} mm", size.x, size.y, size.z))
+                        .on_hover_text("Size of the model");
+                    ui.separator();
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if let Some(text) = downloading {
+                        ui.label(text);
+                        if ui.small_button("Cancel").clicked() {
+                            self.update.cancel_download();
+                        }
+                        return;
+                    }
+                    let text = match &self.status {
+                        Status::Info(text) => egui::RichText::new(text),
+                        Status::Error(text) => {
+                            egui::RichText::new(text).color(ui.visuals().error_fg_color)
+                        }
+                    };
+                    ui.add(egui::Label::new(text).truncate());
+                });
             });
         });
     }
+}
+
+/// The icon of the app, to be shown in the window.
+fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let icon = eframe::icon_data::from_png_bytes(crate::ICON).ok()?;
+    let size = [icon.width as usize, icon.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    Some(ctx.load_texture("logo", image, options))
 }
 
 /// A name and a value in a grid of two columns. A long value goes on another
@@ -1719,6 +2133,46 @@ pub fn info_row(
     let response = ui.add(egui::Label::new(value).wrap());
     ui.end_row();
     response
+}
+
+/// The rest of the top bar: the name of the file, with whether it has unsaved
+/// changes, and at the right end the panels to show. Returns whether the
+/// button of the settings was clicked.
+fn window_controls(ui: &mut egui::Ui, layout: &mut Layout, file: Option<(&Path, bool)>) -> bool {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let settings = look::icon_button(ui, Icon::Settings, false, "Settings").clicked();
+        for (icon, name, shown) in [
+            (
+                Icon::PanelRight,
+                "Properties and parameters",
+                &mut layout.right,
+            ),
+            (Icon::Console, "Console", &mut layout.console),
+            (Icon::PanelLeft, "Model and code", &mut layout.left),
+        ] {
+            if look::icon_button(ui, icon, *shown, name).clicked() {
+                *shown = !*shown;
+            }
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let Some((path, unsaved)) = file else {
+                return;
+            };
+            let mut name = file_name(path);
+            let mut hint = path.display().to_string();
+            if unsaved {
+                name.push_str(" ●");
+                hint.push_str("\nUnsaved changes");
+            }
+            ui.add_space(6.0);
+            let name = egui::RichText::new(name).strong();
+            ui.add(egui::Label::new(name).truncate())
+                .on_hover_text(hint);
+        });
+        settings
+    })
+    .inner
 }
 
 /// The width a side panel can have, so that the 3D view and the panels that
@@ -1818,6 +2272,7 @@ impl eframe::App for ViewerApp {
             }
         }
 
+        ctx.set_theme(self.settings.colors.preference());
         let mut open = self.settings_open;
         egui::Window::new("Settings")
             .open(&mut open)
@@ -1829,68 +2284,53 @@ impl eframe::App for ViewerApp {
             });
         self.settings_open = open;
         self.about_window(&ctx);
+        self.mouse_help(&ctx);
         self.unsaved_prompt(&ctx);
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        let bar = look::bar(ui);
+        egui::Panel::top("menu")
+            .frame(bar)
+            .show_separator_line(false)
+            .show(ui, |ui| self.top_bar(ui));
+        egui::Panel::top("ribbon")
+            .frame(bar)
+            .show(ui, |ui| self.ribbon(ui));
         if self.update.notice_release().is_some() {
             egui::Panel::top("update_notice").show(ui, |ui| self.update_notice_banner(ui, &ctx));
         }
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.show_console {
+        egui::Panel::bottom("status")
+            .frame(bar)
+            .show(ui, |ui| self.status_bar(ui));
+        if self.settings.layout.console {
             egui::Panel::bottom("console")
                 .resizable(true)
                 .default_size(170.0)
                 .min_size(60.0)
                 .show(ui, |ui| self.console_panel(ui));
         }
-        let has_editor = self.document.as_ref().is_some_and(|d| d.editor.is_some());
-        let has_parameters = self.show_customizer && self.customizer.is_some();
-        let after_model = if has_parameters { PARAMETERS_MIN } else { 0.0 };
-        if self.show_editor && has_editor {
-            let most = most_width(ui, EDITOR_MIN, MODEL_MIN + after_model);
-            egui::Panel::left("editor")
-                .resizable(true)
-                .default_size(480.0)
-                .size_range(EDITOR_MIN..=most)
-                .show(ui, |ui| self.editor_panel(ui));
-        }
-        let most = most_width(ui, MODEL_MIN, after_model);
-        egui::Panel::left("model")
-            .default_size(260.0)
-            .size_range(MODEL_MIN..=most)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.model_panel(ui));
-            });
-        if has_parameters {
-            let most = most_width(ui, PARAMETERS_MIN, 0.0);
-            let panel = match self.settings.customizer_side {
-                PanelSide::Right => egui::Panel::right("parameters"),
-                PanelSide::Left => egui::Panel::left("parameters"),
+        let has_right = self.settings.layout.right && self.document.is_some();
+        let has_code = self.document.as_ref().is_some_and(|d| d.editor.is_some());
+        if self.settings.layout.left && has_code {
+            let most = most_width(ui, LEFT_MIN, if has_right { RIGHT_MIN } else { 0.0 });
+            // The code needs more room than the tree: each has its own width.
+            let (id, width) = match self.settings.layout.left_tab {
+                Tab::Code => ("code", 480.0),
+                Tab::Parameters => ("parameters", 320.0),
+                _ => ("tree", 270.0),
             };
-            panel
+            egui::Panel::left(id)
                 .resizable(true)
-                .default_size(320.0)
-                .size_range(PARAMETERS_MIN..=most)
-                .show(ui, |ui| self.customizer_panel(ui));
+                .default_size(width)
+                .size_range(LEFT_MIN..=most)
+                .show(ui, |ui| self.side_panel(ui, PanelSide::Left));
         }
-
-        let (mut mode, mut tool) = (None, None);
-        egui::Panel::top("pick_mode").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                mode = self.elements.mode_ui(ui);
-                ui.separator();
-                let view = view_of(self.document.as_ref(), &self.elements);
-                self.tools.update(&view);
-                tool = self.tools.toolbar(ui, &view);
-            });
-        });
-        if let Some(mode) = mode {
-            self.set_pick_mode(mode);
-        }
-        if let Some(index) = tool {
-            self.choose_tool(index);
+        if has_right {
+            let most = most_width(ui, RIGHT_MIN, 0.0);
+            egui::Panel::right("properties")
+                .resizable(true)
+                .default_size(300.0)
+                .size_range(RIGHT_MIN..=most)
+                .show(ui, |ui| self.side_panel(ui, PanelSide::Right));
         }
 
         let render_state = self.render_state.clone();
@@ -1906,10 +2346,20 @@ impl eframe::App for ViewerApp {
                 (response, event)
             })
             .inner;
+        let rect = self.viewport.rect();
+        let typed = self.tool_card(&ctx, rect);
         let confirmed = self.tools.confirm(&ctx);
         self.handle_viewport(response, &ctx);
         self.handle_tool_event(dragged);
+        self.handle_tool_event(typed);
         self.handle_tool_event(confirmed);
+        if let Some(mode) = self.view_bar(&ctx, rect) {
+            self.set_pick_mode(mode);
+        }
+        self.view_cube(&ctx, rect);
+        if self.document.is_none() && self.loading_mesh.is_none() {
+            self.welcome(&ctx, rect);
+        }
 
         let view = view_of(self.document.as_ref(), &self.elements);
         self.tools.update(&view);
@@ -2005,4 +2455,61 @@ fn read_mesh_file(path: &Path) -> Result<Mesh, String> {
 
 fn format_point(p: geometry::glam::DVec3) -> String {
     format!("{:.2}, {:.2}, {:.2}", p.x, p.y, p.z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clicks at a distance from the right end of the top bar; returns the
+    /// panels shown after that and whether the settings were asked for.
+    fn click_on_bar(from_right: f32) -> (Layout, bool) {
+        const WIDTH: f32 = 900.0;
+        let ctx = egui::Context::default();
+        let (mut layout, mut settings) = (Layout::default(), false);
+        let pos = egui::pos2(WIDTH - from_right, 16.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = egui::Event::PointerMoved(pos);
+        for events in [vec![], vec![moved], vec![button(true)], vec![button(false)]] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(WIDTH, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::Panel::top("bar").show(ui, |ui| {
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        let file = Some((Path::new("a/long name of a model.scad"), true));
+                        settings |= window_controls(ui, &mut layout, file);
+                    });
+                });
+            });
+            output.textures_delta.clear();
+        }
+        (layout, settings)
+    }
+
+    #[test]
+    fn the_buttons_at_the_end_of_the_top_bar_answer() {
+        // 28 wide, 2 apart, after a margin of 8.
+        let [settings, right, console, left] = [0.0, 30.0, 60.0, 90.0].map(|x| x + 22.0);
+        assert!(click_on_bar(settings).1);
+        let shown = |at| {
+            let (layout, settings) = click_on_bar(at);
+            assert!(!settings);
+            (layout.left, layout.console, layout.right)
+        };
+        assert_eq!(shown(right), (true, false, false));
+        assert_eq!(shown(console), (true, true, true));
+        assert_eq!(shown(left), (false, false, true));
+        assert_eq!(shown(400.0), (true, false, true));
+    }
 }

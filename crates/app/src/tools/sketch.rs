@@ -26,7 +26,8 @@ use super::gizmo::{Drag, Handle, HandleKind};
 use super::move_tool::dragged;
 use super::outline::{OVERLAP, Plane};
 use super::{
-    Change, Follow, Look, Mouse, Pointer, Preview, Target, Tool, fillet, millimeters, number_field,
+    Change, Follow, Group, Icon, Look, Mouse, Pointer, Preview, Target, Tool, action, fillet,
+    millimeters, number_field,
 };
 use crate::elements::PickMode;
 use shape::{Drawing, Kind, Outline, SMALLEST};
@@ -285,7 +286,7 @@ impl Sketch {
         } else {
             "Extrude"
         };
-        let clicked = ui.add_enabled(ready, egui::Button::new(button)).clicked();
+        let clicked = action(ui, ready, button).clicked();
         ui.weak("Esc: back to the drawing");
         let apply = clicked || (entered && ready);
         if apply {
@@ -299,6 +300,14 @@ impl Sketch {
 impl Tool for Sketch {
     fn label(&self) -> &'static str {
         "Sketch"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Sketch
+    }
+
+    fn group(&self) -> Group {
+        Group::Sketch
     }
 
     fn hint(&self) -> &'static str {

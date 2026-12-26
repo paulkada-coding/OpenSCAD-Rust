@@ -5,6 +5,8 @@
 //! the same widget runs in the desktop app (`eframe` native) and in a web
 //! page (`eframe` on WebAssembly, see the `web-viewer` crate).
 
+mod cube;
+
 use egui::{Event, PointerButton, Pos2, Rect, Sense, pos2, vec2};
 use egui_wgpu::wgpu;
 use geometry::Mesh;
@@ -142,6 +144,11 @@ impl Viewport {
     pub fn fit(&mut self) {
         if let Some((min, max)) = self.scene.bounds() {
             self.camera.fit(min, max);
+            // It fills the height: a narrow view must be farther.
+            let size = self.rect.size();
+            if size.x > 0.0 && size.x < size.y {
+                self.camera.zoom(size.y / size.x);
+            }
         } else {
             self.camera = OrbitCamera::default();
         }
@@ -160,6 +167,22 @@ impl Viewport {
         self.camera
             .look_from(direction.as_vec3(), target.as_vec3(), radius);
         self.dirty = true;
+    }
+
+    /// Turns the view around the point looked at; the angles are in radians.
+    pub fn orbit(&mut self, yaw: f32, pitch: f32) {
+        self.camera.orbit(yaw, pitch);
+        self.dirty = true;
+    }
+
+    pub fn camera(&self) -> &OrbitCamera {
+        &self.camera
+    }
+
+    /// A cube that shows how the view is turned and changes it, as a square
+    /// widget with this side.
+    pub fn view_cube(&mut self, ui: &mut egui::Ui, side: f32) {
+        self.dirty |= cube::view_cube(ui, &mut self.camera, side);
     }
 
     /// While drawing, the left button does not move the camera: pressing it,
@@ -212,9 +235,11 @@ impl Viewport {
         };
 
         let ppp = ui.ctx().pixels_per_point();
+        // A larger texture cannot be created: the image is stretched instead.
+        let limit = render_state.device.limits().max_texture_dimension_2d;
         let size = [
-            (rect.width() * ppp).round() as u32,
-            (rect.height() * ppp).round() as u32,
+            ((rect.width() * ppp).round() as u32).min(limit),
+            ((rect.height() * ppp).round() as u32).min(limit),
         ];
         if size[0] == 0 || size[1] == 0 {
             return picked;

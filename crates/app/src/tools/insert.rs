@@ -1,9 +1,18 @@
-//! Adds a cube, a cylinder or a sphere at the end of the file.
+//! Adds a cube, a cylinder or a sphere at the end of the file: one tool each.
+
+use std::cell::RefCell;
+use std::path::Path;
 
 use eframe::egui::{self, DragValue};
+use geometry::Mesh;
+use mesher::{RenderOptions, Shape};
+use scad_eval::{EvalOptions, Evaluator};
 use scad_syntax::edit::{format_number, insert_at_end};
 
-use super::{Change, Follow, Target, Tool, axis_fields, millimeters, number_field};
+use super::{
+    Change, Follow, Group, Icon, Preview, Target, Tool, action, axis_fields, millimeters,
+    number_field,
+};
 
 const SMALLEST: f64 = 0.01;
 
@@ -27,6 +36,8 @@ pub struct Insert {
     pub centered: bool,
     /// More sides than OpenSCAD's default.
     pub smooth: bool,
+    /// The last solid shown before inserting it, with its code.
+    pub(super) shown: RefCell<Option<(String, Mesh)>>,
 }
 
 impl Default for Insert {
@@ -39,6 +50,7 @@ impl Default for Insert {
             position: [0.0; 3],
             centered: false,
             smooth: true,
+            shown: RefCell::default(),
         }
     }
 }
@@ -49,6 +61,13 @@ fn vector(v: [f64; 3]) -> String {
 }
 
 impl Insert {
+    pub fn of(kind: Kind) -> Self {
+        Self {
+            kind,
+            ..Self::default()
+        }
+    }
+
     pub fn code(&self) -> String {
         let center = if self.centered { ", center = true" } else { "" };
         let sides = if self.smooth { ", $fn = 64" } else { "" };
@@ -69,13 +88,49 @@ impl Insert {
     }
 }
 
+/// The solid that a line of code makes.
+fn solid_of(code: &str) -> Option<Mesh> {
+    let mut evaluator = Evaluator::new(EvalOptions::default());
+    let (nodes, error) = evaluator.run(Path::new("preview.scad"), code);
+    if error.is_some() {
+        return None;
+    }
+    match mesher::render(&nodes, &RenderOptions::default())
+        .ok()?
+        .shape
+    {
+        Shape::Solid(mesh) => Some(mesh),
+        _ => None,
+    }
+}
+
 impl Tool for Insert {
     fn label(&self) -> &'static str {
-        "Insert"
+        match self.kind {
+            Kind::Cube => "Box",
+            Kind::Cylinder => "Cylinder",
+            Kind::Sphere => "Sphere",
+        }
+    }
+
+    fn icon(&self) -> Icon {
+        match self.kind {
+            Kind::Cube => Icon::Box,
+            Kind::Cylinder => Icon::Cylinder,
+            Kind::Sphere => Icon::Sphere,
+        }
+    }
+
+    fn group(&self) -> Group {
+        Group::Solids
     }
 
     fn hint(&self) -> &'static str {
-        "Add a cube, a cylinder or a sphere"
+        match self.kind {
+            Kind::Cube => "Add a box",
+            Kind::Cylinder => "Add a cylinder",
+            Kind::Sphere => "Add a sphere",
+        }
     }
 
     fn ends_when_done(&self) -> bool {
@@ -87,15 +142,6 @@ impl Tool for Insert {
     }
 
     fn panel(&mut self, ui: &mut egui::Ui, _target: &Target<'_>) -> bool {
-        ui.horizontal(|ui| {
-            for (kind, label) in [
-                (Kind::Cube, "Cube"),
-                (Kind::Cylinder, "Cylinder"),
-                (Kind::Sphere, "Sphere"),
-            ] {
-                ui.selectable_value(&mut self.kind, kind, label);
-            }
-        });
         fn length(field: DragValue<'_>) -> DragValue<'_> {
             millimeters(field).range(SMALLEST..=1e6)
         }
@@ -133,7 +179,16 @@ impl Tool for Insert {
         }
         let code = egui::RichText::new(self.code()).monospace();
         ui.add(egui::Label::new(code).wrap());
-        ui.button("Insert").clicked() || entered
+        action(ui, true, "Insert").clicked() || entered
+    }
+
+    fn preview(&self, _target: &Target<'_>) -> Option<Preview> {
+        let code = self.code();
+        let mut shown = self.shown.borrow_mut();
+        if shown.as_ref().is_none_or(|(of, _)| *of != code) {
+            *shown = solid_of(&code).map(|mesh| (code, mesh));
+        }
+        shown.as_ref().map(|(_, mesh)| Preview::Mesh(mesh.clone()))
     }
 
     fn edit(&self, _target: &Target<'_>, text: &str) -> Result<Change, String> {
@@ -144,5 +199,23 @@ impl Tool for Insert {
             copies: 1,
             done: format!("Inserted {code}"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_is_what_is_inserted() {
+        let cylinder = Insert {
+            position: [5.0, 0.0, 1.0],
+            ..Insert::of(Kind::Cylinder)
+        };
+        let bounds = solid_of(&cylinder.code()).expect("a solid").bounds();
+        assert!((bounds.min - geometry::glam::dvec3(0.0, -5.0, 1.0)).length() < 1e-6);
+        assert!((bounds.max - geometry::glam::dvec3(10.0, 5.0, 21.0)).length() < 1e-6);
+        assert!(solid_of(&Insert::default().code()).is_some());
+        assert!(solid_of(&Insert::of(Kind::Sphere).code()).is_some());
     }
 }

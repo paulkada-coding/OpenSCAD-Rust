@@ -15,6 +15,8 @@ use scad_customizer::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::icons::Icon;
+use crate::look;
 use crate::worker::modified_time;
 
 pub const STORAGE_KEY: &str = "customizer_state";
@@ -274,19 +276,10 @@ impl CustomizerState {
     pub fn ui(&mut self, ui: &mut egui::Ui) -> CustomizerEvent {
         let mut event = CustomizerEvent::None;
 
-        // In a narrow panel the buttons go under the title.
-        let narrow = ui.available_width() < 290.0;
-        if narrow {
-            ui.heading("Parameters");
-        }
         ui.horizontal(|ui| {
-            if !narrow {
-                ui.heading("Parameters");
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let modified = self.has_modifications();
-                if ui
-                    .add_enabled(modified, egui::Button::new("Apply to file").small())
+            let modified = self.has_modifications();
+            ui.add_enabled_ui(modified, |ui| {
+                if look::button(ui, Icon::Check, "Apply to file", false)
                     .on_hover_text(
                         "Write the modified values into the code (preserving comments and formatting)",
                     )
@@ -294,8 +287,7 @@ impl CustomizerState {
                 {
                     event = CustomizerEvent::ApplyRequested;
                 }
-                if ui
-                    .add_enabled(modified, egui::Button::new("↺ Reset").small())
+                if look::button(ui, Icon::Reset, "Reset", false)
                     .on_hover_text("Reset all parameters to their .scad defaults")
                     .clicked()
                 {
@@ -1102,7 +1094,7 @@ mod tests {
             let found = texts(width, |ui| {
                 state.ui(ui);
             });
-            assert!(found.iter().any(|(text, _)| text == "Parameters"));
+            assert!(found.iter().any(|(text, _)| text == "Apply to file"));
             assert_readable(width, &found);
         }
         for width in [170.0, 225.0, 400.0] {

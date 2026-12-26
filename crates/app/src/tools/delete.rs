@@ -3,13 +3,21 @@
 use eframe::egui::Key;
 use scad_syntax::edit::remove_statement;
 
-use super::{Change, Follow, Target, Tool};
+use super::{Change, Follow, Group, Icon, Target, Tool};
 
 pub struct Delete;
 
 impl Tool for Delete {
     fn label(&self) -> &'static str {
         "Delete"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Trash
+    }
+
+    fn group(&self) -> Group {
+        Group::Modify
     }
 
     fn hint(&self) -> &'static str {

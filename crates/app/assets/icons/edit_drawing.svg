@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <path class="fill" d="M5 18 8 6 19 8 17 18Z" />
+  <path d="M5 18 8 6 19 8 17 18Z" />
+  <rect class="accent" x="3.3" y="16.3" width="3.4" height="3.4" />
+  <rect class="accent" x="6.3" y="4.3" width="3.4" height="3.4" />
+  <rect class="accent" x="17.3" y="6.3" width="3.4" height="3.4" />
+  <rect class="accent" x="15.3" y="16.3" width="3.4" height="3.4" />
+</svg>

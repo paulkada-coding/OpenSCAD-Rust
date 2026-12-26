@@ -8,8 +8,8 @@ use super::gizmo::{Drag, Handle, HandleKind};
 use super::move_tool::{along, dragged};
 use super::object::Object;
 use super::{
-    Change, Follow, NO_PLACE, OUT_OF_PLANE, Preview, Target, Tool, axis_fields, axis_handles, math,
-    millimeters,
+    Change, Follow, Group, Icon, NO_PLACE, OUT_OF_PLANE, Preview, Target, Tool, action,
+    axis_fields, axis_handles, math, millimeters,
 };
 
 #[derive(Default)]
@@ -37,6 +37,14 @@ impl Duplicate {
 impl Tool for Duplicate {
     fn label(&self) -> &'static str {
         "Duplicate"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Duplicate
+    }
+
+    fn group(&self) -> Group {
+        Group::Transform
     }
 
     fn hint(&self) -> &'static str {
@@ -67,7 +75,7 @@ impl Tool for Duplicate {
             self.offset = Some(offset);
         }
         ui.weak("Dragging an arrow places the copy where it is released.");
-        ui.button("Duplicate").clicked() || entered
+        action(ui, true, "Duplicate").clicked() || entered
     }
 
     fn handles(&self, target: &Target<'_>) -> Vec<Handle> {

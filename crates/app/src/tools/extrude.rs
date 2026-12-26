@@ -15,7 +15,8 @@ use scad_syntax::edit::{format_number, wrap_in_calls};
 use super::gizmo::{Drag, Handle, HandleKind};
 use super::move_tool::dragged;
 use super::{
-    Change, Code, Follow, Preview, Target, Tool, fillet, math, millimeters, number_field, outline,
+    Change, Code, Follow, Group, Icon, Preview, Target, Tool, action, fillet, math, millimeters,
+    number_field, outline,
 };
 use crate::selection::text_range;
 
@@ -194,6 +195,14 @@ impl Tool for Extrude {
         "Extrude"
     }
 
+    fn icon(&self) -> Icon {
+        Icon::Extrude
+    }
+
+    fn group(&self) -> Group {
+        Group::Sketch
+    }
+
     fn hint(&self) -> &'static str {
         "Make a solid of a 2D drawing, by raising it or turning it around an axis"
     }
@@ -255,9 +264,7 @@ impl Tool for Extrude {
             None => {}
         }
         ui.add_space(4.0);
-        let clicked = ui
-            .add_enabled(ready, egui::Button::new("Extrude"))
-            .clicked();
+        let clicked = action(ui, ready, "Extrude").clicked();
         clicked || (entered && ready)
     }
 

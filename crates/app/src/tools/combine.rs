@@ -3,7 +3,7 @@
 use eframe::egui;
 use scad_syntax::edit::{BooleanOp, combine_statements};
 
-use super::{Change, Follow, Target, Tool};
+use super::{Change, Follow, Group, Icon, Target, Tool, look};
 
 pub struct Combine {
     op: BooleanOp,
@@ -23,6 +23,14 @@ impl Default for Combine {
 impl Tool for Combine {
     fn label(&self) -> &'static str {
         "Combine"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Combine
+    }
+
+    fn group(&self) -> Group {
+        Group::Modify
     }
 
     fn hint(&self) -> &'static str {
@@ -60,20 +68,30 @@ impl Tool for Combine {
         }
         ui.add_space(4.0);
         let mut apply = false;
-        for (op, label, hint) in [
-            (BooleanOp::Union, "Union", "Join them in one object"),
+        for (op, icon, label, hint) in [
+            (
+                BooleanOp::Union,
+                Icon::Union,
+                "Union",
+                "Join them in one object",
+            ),
             (
                 BooleanOp::Difference,
+                Icon::Difference,
                 "Difference",
                 "Subtract the second from the first, to make a hole",
             ),
             (
                 BooleanOp::Intersection,
+                Icon::Intersection,
                 "Intersection",
                 "Keep only the part they have in common",
             ),
         ] {
-            if ui.button(label).on_hover_text(hint).clicked() {
+            if look::button(ui, icon, label, false)
+                .on_hover_text(hint)
+                .clicked()
+            {
                 self.op = op;
                 apply = true;
             }

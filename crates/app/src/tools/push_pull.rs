@@ -19,7 +19,10 @@ use scad_syntax::edit::{
 
 use super::gizmo::{Drag, Handle, HandleKind};
 use super::move_tool::dragged;
-use super::{Change, Code, Follow, Preview, Target, Tool, millimeters, number_field, outline};
+use super::{
+    Change, Code, Follow, Group, Icon, Preview, Target, Tool, action, millimeters, number_field,
+    outline,
+};
 use crate::elements::{PickMode, Picked};
 use crate::selection::{Link, Selection, text_range};
 
@@ -110,6 +113,14 @@ impl Tool for PushPull {
         "Push/Pull"
     }
 
+    fn icon(&self) -> Icon {
+        Icon::PushPull
+    }
+
+    fn group(&self) -> Group {
+        Group::Modify
+    }
+
     fn hint(&self) -> &'static str {
         "Pull a face out of the object, or push it in"
     }
@@ -169,7 +180,7 @@ impl Tool for PushPull {
         ui.add_space(4.0);
         let ready = self.distance != 0.0;
         let button = if self.distance < 0.0 { "Push" } else { "Pull" };
-        ui.add_enabled(ready, egui::Button::new(button)).clicked() || (entered && ready)
+        action(ui, ready, button).clicked() || (entered && ready)
     }
 
     fn handles(&self, target: &Target<'_>) -> Vec<Handle> {

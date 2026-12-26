@@ -20,7 +20,10 @@ use viewer::Viewport;
 use super::gizmo::{Drag, Handle, HandleKind, snap};
 use super::move_tool::dragged;
 use super::push_pull::{check_value, describe_size};
-use super::{Change, Code, Follow, Object, Pointer, Target, Tool, math, millimeters, number_field};
+use super::{
+    Change, Code, Follow, Group, Icon, Object, Pointer, Target, Tool, action, math, millimeters,
+    number_field,
+};
 use crate::selection::{Provenance, text_range};
 
 const COLOR: Color32 = Color32::from_rgb(232, 128, 32);
@@ -476,6 +479,14 @@ impl Tool for EditDrawing {
         "Edit drawing"
     }
 
+    fn icon(&self) -> Icon {
+        Icon::EditDrawing
+    }
+
+    fn group(&self) -> Group {
+        Group::Sketch
+    }
+
     fn hint(&self) -> &'static str {
         "Change the squares, circles and polygons the object is made from"
     }
@@ -539,7 +550,7 @@ impl Tool for EditDrawing {
                 ui.label(line);
             }
         }
-        let clicked = ui.add_enabled(ready, egui::Button::new("Apply")).clicked();
+        let clicked = action(ui, ready, "Apply").clicked();
         let apply = clicked || (entered && ready);
         if apply {
             // Not the end of a drag.

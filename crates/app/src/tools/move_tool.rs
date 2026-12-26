@@ -7,8 +7,8 @@ use scad_syntax::edit::Transform;
 use super::gizmo::{Drag, Handle, HandleKind, snap};
 use super::object::{Axes, Object};
 use super::{
-    Change, NO_PLACE, Preview, Target, Tool, axes_choice, axis_fields, axis_handles, math,
-    millimeters, transformed,
+    Change, Group, Icon, NO_PLACE, Preview, Target, Tool, action, axes_choice, axis_fields,
+    axis_handles, math, millimeters, transformed,
 };
 
 #[derive(Default)]
@@ -44,6 +44,14 @@ impl Tool for Move {
         "Move"
     }
 
+    fn icon(&self) -> Icon {
+        Icon::Move
+    }
+
+    fn group(&self) -> Group {
+        Group::Transform
+    }
+
     fn hint(&self) -> &'static str {
         "Move the object with the arrows or by typing the distances"
     }
@@ -61,7 +69,7 @@ impl Tool for Move {
         let entered = axis_fields(ui, &mut self.amount, millimeters);
         ui.weak("Dragging goes by 1 mm; with Ctrl, by 0.1 mm.");
         let ready = self.amount != [0.0; 3];
-        ui.add_enabled(ready, egui::Button::new("Move")).clicked() || (entered && ready)
+        action(ui, ready, "Move").clicked() || (entered && ready)
     }
 
     fn handles(&self, target: &Target<'_>) -> Vec<Handle> {

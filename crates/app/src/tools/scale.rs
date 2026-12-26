@@ -5,7 +5,9 @@ use scad_syntax::edit::Transform;
 
 use super::gizmo::{Drag, Handle, HandleKind, snap};
 use super::object::Axes;
-use super::{Change, Preview, Target, Tool, axis_fields, axis_handles, transformed};
+use super::{
+    Change, Group, Icon, Preview, Target, Tool, action, axis_fields, axis_handles, transformed,
+};
 
 const SMALLEST: f64 = 0.01;
 
@@ -34,6 +36,14 @@ fn multiplier(field: DragValue<'_>) -> DragValue<'_> {
 impl Tool for Scale {
     fn label(&self) -> &'static str {
         "Scale"
+    }
+
+    fn icon(&self) -> Icon {
+        Icon::Scale
+    }
+
+    fn group(&self) -> Group {
+        Group::Transform
     }
 
     fn hint(&self) -> &'static str {
@@ -68,7 +78,7 @@ impl Tool for Scale {
              by 0.01.",
         );
         let ready = self.factors != [1.0; 3];
-        ui.add_enabled(ready, egui::Button::new("Scale")).clicked() || (entered && ready)
+        action(ui, ready, "Scale").clicked() || (entered && ready)
     }
 
     fn handles(&self, target: &Target<'_>) -> Vec<Handle> {

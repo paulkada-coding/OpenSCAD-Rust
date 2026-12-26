@@ -8,8 +8,8 @@ use super::gizmo::{Drag, Handle, HandleKind};
 use super::object::{Axes, Object};
 use super::rotate::{frame, unit};
 use super::{
-    AXIS_NAMES, Change, Preview, STRETCHED, Target, Tool, axes_choice, axis_handles, math,
-    transformed,
+    AXIS_NAMES, Change, Group, Icon, Preview, STRETCHED, Target, Tool, action, axes_choice,
+    axis_handles, math, transformed,
 };
 
 #[derive(Default)]
@@ -38,6 +38,14 @@ impl Tool for Mirror {
         "Mirror"
     }
 
+    fn icon(&self) -> Icon {
+        Icon::Mirror
+    }
+
+    fn group(&self) -> Group {
+        Group::Transform
+    }
+
     fn hint(&self) -> &'static str {
         "Mirror the object across a plane through its origin"
     }
@@ -59,8 +67,7 @@ impl Tool for Mirror {
             ui.weak(reason);
             return false;
         }
-        ui.add_enabled(self.axis.is_some(), egui::Button::new("Mirror"))
-            .clicked()
+        action(ui, self.axis.is_some(), "Mirror").clicked()
     }
 
     fn handles(&self, target: &Target<'_>) -> Vec<Handle> {

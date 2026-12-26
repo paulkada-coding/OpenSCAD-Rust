@@ -16,6 +16,7 @@ mesh-io = { version = "0.4.0", path = "../mesh-io" }
 mesher = { version = "0.4.0", path = "../mesher" }
 render = { version = "0.4.0", path = "../render" }
 rfd = "0.18.0"
+roxmltree = "0.21.2"
 scad-customizer = { version = "0.4.0", path = "../scad-customizer" }
 scad-eval = { version = "0.4.0", path = "../scad-eval" }
 scad-syntax = { version = "0.4.0", path = "../scad-syntax" }
