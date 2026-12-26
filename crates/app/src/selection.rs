@@ -114,14 +114,15 @@ pub struct Provenance {
 
 impl Provenance {
     /// Takes the provenance out of a render (the app needs it nowhere
-    /// else) and resolves every source while the evaluator, which owns the
+    /// else, but for the colors) and resolves every source while the evaluator, which owns the
     /// source texts, is still alive. `None` when nothing is traced (no
     /// geometry).
     pub fn take(output: &mut RenderOutput, evaluator: &Evaluator) -> Option<Self> {
         if output.triangle_sources.is_empty() {
             return None;
         }
-        let triangle_sources = std::mem::take(&mut output.triangle_sources);
+        // The colors of the triangles are found from them afterwards.
+        let triangle_sources = output.triangle_sources.clone();
         let triangle_instances = std::mem::take(&mut output.triangle_instances);
         let instances = std::mem::take(&mut output.instances);
         let occurrences = std::mem::take(&mut output.occurrences);
@@ -669,6 +670,15 @@ mod tests {
         (0..mesh.triangle_count())
             .find(|&i| mesh.triangle(i).iter().all(|p| p.x >= 3.0 && p.y < 2.0))
             .expect("leg triangle")
+    }
+
+    #[test]
+    fn the_colors_are_still_known_after_taking_the_provenance() {
+        let mut evaluator = Evaluator::new(EvalOptions::default());
+        let (nodes, _) = evaluator.run(Path::new("model.scad"), "color(\"red\") cube(1);");
+        let mut output = mesher::render(&nodes, &RenderOptions::default()).expect("render");
+        assert!(Provenance::take(&mut output, &evaluator).is_some());
+        assert_eq!(output.triangle_colors(), [Some([1.0, 0.0, 0.0, 1.0]); 12]);
     }
 
     #[test]
