@@ -3,7 +3,7 @@
 //! can consume.
 
 use bytemuck::{Pod, Zeroable};
-use geometry::Mesh;
+use geometry::{Aabb, Mesh};
 use glam::{DVec3, Mat4, Vec2, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
@@ -99,6 +99,71 @@ pub struct LayerMesh<'a> {
     /// opacity also means "the style's color". Triangles with an opacity
     /// below 1 are drawn translucent, after the opaque ones.
     pub colors: Option<&'a [[f32; 4]]>,
+}
+
+/// A mesh turned into what the GPU draws. On a large model this takes a
+/// noticeable time, above all to find its creases, but no GPU: an interface
+/// does it in another thread, so [`Scene::set_prepared`] has only to copy it.
+pub struct PreparedLayer {
+    kind: LayerKind,
+    /// Empty when there is nothing to draw.
+    bounds: Aabb,
+    triangles: Vec<MeshVertex>,
+    /// Model triangles with a translucent `color()`.
+    translucent_triangles: Vec<MeshVertex>,
+    edges: Vec<LineVertex>,
+}
+
+impl PreparedLayer {
+    pub fn new(layer: &LayerMesh<'_>) -> Self {
+        let mesh = layer.mesh;
+        let colors = layer
+            .colors
+            .filter(|c| layer.kind == LayerKind::Model && c.len() == mesh.triangle_count());
+        // Flat shading: every triangle gets its own vertices and face normal.
+        let mut triangles = Vec::with_capacity(mesh.triangle_count() * 3);
+        let mut translucent_triangles = Vec::new();
+        for (i, tri) in mesh.triangles().enumerate() {
+            let normal = mesh.face_normal(i).as_vec3().to_array();
+            let color = colors.map_or(NO_COLOR, |c| vertex_color(c[i]));
+            let target = if color[3] >= 0.0 && color[3] < 1.0 {
+                &mut translucent_triangles
+            } else {
+                &mut triangles
+            };
+            for p in tri {
+                target.push(MeshVertex {
+                    position: p.as_vec3().to_array(),
+                    normal,
+                    color,
+                });
+            }
+        }
+        // Only the model gets outlines; translucent layers stay light.
+        let edges = if layer.kind == LayerKind::Model {
+            mesh.feature_edges(FEATURE_EDGE_ANGLE_DEG)
+                .iter()
+                .flatten()
+                .map(|&v| LineVertex {
+                    position: mesh.vertices[v as usize].as_vec3().to_array(),
+                    color: EDGE_COLOR,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            kind: layer.kind,
+            bounds: mesh.bounds(),
+            triangles,
+            translucent_triangles,
+            edges,
+        }
+    }
+
+    pub fn kind(&self) -> LayerKind {
+        self.kind
+    }
 }
 
 /// Vertex color meaning "use the layer's color".
@@ -477,19 +542,21 @@ impl Scene {
     /// Replaces everything shown, clearing the highlights. Empty meshes are
     /// skipped.
     pub fn set_layers(&mut self, device: &wgpu::Device, layers: &[LayerMesh<'_>]) {
+        let prepared: Vec<PreparedLayer> = layers.iter().map(PreparedLayer::new).collect();
+        self.set_prepared(device, &prepared);
+    }
+
+    /// The same as [`Self::set_layers`], when the slow part is already done.
+    pub fn set_prepared(&mut self, device: &wgpu::Device, layers: &[PreparedLayer]) {
         self.layers.clear();
         self.selection = None;
         self.selection_lines = None;
         self.hover = None;
         self.hover_lines = None;
-        let mut bounds = geometry::Aabb::EMPTY;
-        for layer in layers {
-            let mesh_bounds = layer.mesh.bounds();
-            if mesh_bounds.is_empty() {
-                continue;
-            }
-            bounds.include(mesh_bounds.min);
-            bounds.include(mesh_bounds.max);
+        let mut bounds = Aabb::EMPTY;
+        for layer in layers.iter().filter(|l| !l.bounds.is_empty()) {
+            bounds.include(layer.bounds.min);
+            bounds.include(layer.bounds.max);
             self.layers.push(self.upload_layer(device, layer));
         }
         self.bounds = (!bounds.is_empty()).then(|| (bounds.min.as_vec3(), bounds.max.as_vec3()));
@@ -542,11 +609,11 @@ impl Scene {
         mesh.filter(|m| !m.is_empty()).map(|mesh| {
             self.upload_layer(
                 device,
-                &LayerMesh {
+                &PreparedLayer::new(&LayerMesh {
                     kind,
                     mesh,
                     colors: None,
-                },
+                }),
             )
         })
     }
@@ -575,47 +642,7 @@ impl Scene {
         })
     }
 
-    fn upload_layer(&self, device: &wgpu::Device, layer: &LayerMesh<'_>) -> Layer {
-        let mesh = layer.mesh;
-        let colors = layer
-            .colors
-            .filter(|c| layer.kind == LayerKind::Model && c.len() == mesh.triangle_count());
-        // Flat shading: every triangle gets its own vertices and face normal.
-        let mut vertices = Vec::with_capacity(mesh.triangle_count() * 3);
-        let mut translucent = Vec::new();
-        for (i, tri) in mesh.triangles().enumerate() {
-            let normal = mesh.face_normal(i).as_vec3().to_array();
-            let color = colors.map_or(NO_COLOR, |c| vertex_color(c[i]));
-            let target = if color[3] >= 0.0 && color[3] < 1.0 {
-                &mut translucent
-            } else {
-                &mut vertices
-            };
-            for p in tri {
-                target.push(MeshVertex {
-                    position: p.as_vec3().to_array(),
-                    normal,
-                    color,
-                });
-            }
-        }
-
-        // Only the model gets outlines; translucent layers stay light.
-        let edges = (layer.kind == LayerKind::Model)
-            .then(|| {
-                let lines: Vec<LineVertex> = mesh
-                    .feature_edges(FEATURE_EDGE_ANGLE_DEG)
-                    .iter()
-                    .flatten()
-                    .map(|&v| LineVertex {
-                        position: mesh.vertices[v as usize].as_vec3().to_array(),
-                        color: EDGE_COLOR,
-                    })
-                    .collect();
-                (!lines.is_empty()).then(|| create_vertex_buffer(device, "edges", &lines))
-            })
-            .flatten();
-
+    fn upload_layer(&self, device: &wgpu::Device, layer: &PreparedLayer) -> Layer {
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("layer uniforms"),
             size: size_of::<LayerUniforms>() as u64,
@@ -630,12 +657,14 @@ impl Scene {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
+        let translucent = &layer.translucent_triangles;
         Layer {
             kind: layer.kind,
-            triangles: create_vertex_buffer(device, "mesh", &vertices),
+            triangles: create_vertex_buffer(device, "mesh", &layer.triangles),
             translucent_triangles: (!translucent.is_empty())
-                .then(|| create_vertex_buffer(device, "translucent mesh", &translucent)),
-            edges,
+                .then(|| create_vertex_buffer(device, "translucent mesh", translucent)),
+            edges: (!layer.edges.is_empty())
+                .then(|| create_vertex_buffer(device, "edges", &layer.edges)),
             uniform_buffer,
             bind_group,
         }
@@ -1140,6 +1169,52 @@ mod tests {
             Vec3::new(37.0, 20.0, 5.0),
         )));
         assert!(extent >= 40.0);
+    }
+
+    #[test]
+    fn layers_are_prepared_without_a_gpu() {
+        // A wedge: its three faces that are not triangles are split in two.
+        let mesh = Mesh {
+            vertices: [
+                [0, 0, 0],
+                [1, 0, 0],
+                [0, 1, 0],
+                [0, 0, 1],
+                [1, 0, 1],
+                [0, 1, 1],
+            ]
+            .map(|p| glam::IVec3::from_array(p).as_dvec3())
+            .to_vec(),
+            triangles: vec![
+                [0, 2, 1],
+                [3, 4, 5],
+                [0, 1, 4],
+                [0, 4, 3],
+                [1, 2, 5],
+                [1, 5, 4],
+                [2, 0, 3],
+                [2, 3, 5],
+            ],
+        };
+        let mut colors = vec![[1.0, 0.0, 0.0, 1.0]; 8];
+        colors[3][3] = 0.5;
+        let prepare = |kind| {
+            let layer = PreparedLayer::new(&LayerMesh {
+                kind,
+                mesh: &mesh,
+                colors: Some(&colors),
+            });
+            // As an interface does.
+            std::thread::spawn(move || layer).join().expect("thread")
+        };
+        let model = prepare(LayerKind::Model);
+        assert_eq!(model.triangles.len(), 7 * 3);
+        assert_eq!(model.translucent_triangles.len(), 3);
+        assert_eq!(model.edges.len(), 9 * 2);
+        assert_eq!(model.bounds.max, DVec3::ONE);
+        let background = prepare(LayerKind::Background);
+        assert_eq!(background.triangles.len(), 8 * 3);
+        assert!(background.translucent_triangles.is_empty() && background.edges.is_empty());
     }
 
     #[test]

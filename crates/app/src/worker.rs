@@ -1,7 +1,7 @@
 //! Background evaluation: a dedicated thread owns the interpreter's source
 //! cache and the slow meshes already computed (they are not `Send`), runs
-//! `.scad` programs and meshes the result, so the UI never blocks. A new job
-//! cancels the one in progress.
+//! `.scad` programs, meshes the result and prepares it for the 3D view, so the
+//! UI never blocks. A new job cancels the one in progress.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,8 +11,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use mesher::{MeshCache, RenderOptions, RenderOutput};
+use render::PreparedLayer;
 use scad_eval::{EvalOptions, Evaluator, Level, Message, SourceCache};
 
+use crate::app::{layers_of, viewport_colors};
 use crate::editor::CodeMark;
 use crate::selection::Provenance;
 
@@ -40,6 +42,10 @@ pub struct JobResult {
     pub console: Vec<ConsoleLine>,
     /// `None` when evaluation or meshing failed or was cancelled.
     pub output: Option<RenderOutput>,
+    /// The `color()` of each triangle of the model in `output`.
+    pub colors: Vec<Option<[f64; 4]>>,
+    /// `output` as the 3D view shows it.
+    pub layers: Vec<PreparedLayer>,
     /// Which code produced each triangle of the solid in `output`.
     pub provenance: Option<Provenance>,
     /// Warnings and errors located in the evaluated text (the main file),
@@ -139,6 +145,8 @@ fn run_job(job: &Job, cache: &SourceCache, meshes: &MeshCache) -> JobResult {
         revision: job.revision,
         console: Vec::new(),
         output: None,
+        colors: Vec::new(),
+        layers: Vec::new(),
         provenance: None,
         marks: Vec::new(),
         dependencies: vec![(job.path.clone(), modified_time(&job.path))],
@@ -257,6 +265,19 @@ fn run_job(job: &Job, cache: &SourceCache, meshes: &MeshCache) -> JobResult {
         }),
     }
     result.mesh_time = started.elapsed();
+    if let Some(output) = &result.output {
+        // Nobody will look at the result of a cancelled job.
+        if job.cancel.load(Ordering::Relaxed) {
+            result.output = None;
+            return result;
+        }
+        result.colors = output.triangle_colors();
+        let colors = viewport_colors(&result.colors);
+        result.layers = layers_of(output, &colors)
+            .iter()
+            .map(PreparedLayer::new)
+            .collect();
+    }
     result
 }
 
@@ -318,6 +339,7 @@ fn push_message(console: &mut Vec<ConsoleLine>, evaluator: &Evaluator, message: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use render::LayerKind;
 
     fn run(code: &str) -> JobResult {
         let job = Job {
@@ -352,6 +374,25 @@ mod tests {
             texts.iter().all(|(_, m, _)| !m.starts_with("ECHO")),
             "{texts:?}"
         );
+    }
+
+    #[test]
+    fn results_are_ready_for_the_3d_view() {
+        let kinds = |code: &str| -> Vec<LayerKind> {
+            run(code).layers.iter().map(PreparedLayer::kind).collect()
+        };
+        assert_eq!(
+            kinds("cube(3); #translate([5, 0, 0]) cube(1); %cube(9);"),
+            [
+                LayerKind::Model,
+                LayerKind::Highlight,
+                LayerKind::Background
+            ]
+        );
+        assert_eq!(kinds("circle(3);"), [LayerKind::Model]);
+        assert!(kinds("x = 1;").is_empty());
+        let result = run("color(\"red\") cube(3);");
+        assert_eq!(result.colors, vec![Some([1.0, 0.0, 0.0, 1.0]); 12]);
     }
 
     #[test]

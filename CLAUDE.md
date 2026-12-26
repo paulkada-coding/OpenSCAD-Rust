@@ -424,6 +424,12 @@ Principles:
 - 2026-12-26: **renamed to PromptSCAD, version 0.5.0** (before: OpenSCAD-Rust). Settings are copied once from `%APPDATA%\openscad-rust`
   to `%APPDATA%\promptscad` (`main.rs::keep_old_settings`); the installer updates in the old folder, removes the old exe and shortcuts, and makes
   the old `.scad` type open the new app. Variable for update tests: `PROMPTSCAD_UPDATE_URL`.
+- 2026-12-26: **the window no longer stops while a large model is prepared for display**. Vertices and outlines (`Mesh::feature_edges`) are computed where the model
+  is, in the worker or in the thread that reads STL/OFF/3MF files (`render::PreparedLayer`); the interface only copies them to the GPU (`Scene::set_prepared`).
+  On the interface thread, in release on the laptop: 241 → 3.5 ms with 218,000 triangles, 115 → 1.7 ms with 104,000, 4.6 → 0.1 ms for `separatore`. The model
+  does not appear sooner. Still on the interface thread: outlines of the preview of a tool (`tools::sharp_edges`), only as large as the object.
+  Verified: 476 tests, clippy (also wasm32), text 239/239, params 17/17, geometry 45 exact, 76 equivalent, 0 failed; four `--render-png` pictures identical
+  byte for byte; `color()`, `#`, `%` and an STL looked at in the window.
 
 ## Notes for the next milestones
 
@@ -431,6 +437,7 @@ Principles:
   worker thread that owns the cache (do not share it across threads).
 - `SourceCache` covers `include`/`use`; the main file is always re-parsed (in the app it will
   come from the editor buffer, not from disk).
+- Show models with `Viewport::set_prepared`, preparing the layers in a thread; `set_layers` does both at once (web viewer, PNG, tests).
 - `text()` is already meshed by the mesher through `scad-font` (vertices identical to OpenSCAD).
 - `RenderOutput::triangle_sources` + `sources` + `source_paths` give the provenance of every
   triangle; the app turns them into `selection::Provenance` in the worker (where the source texts

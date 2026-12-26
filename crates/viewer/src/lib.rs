@@ -11,7 +11,7 @@ use egui::{Event, PointerButton, Pos2, Rect, Sense, pos2, vec2};
 use egui_wgpu::wgpu;
 use geometry::Mesh;
 use geometry::glam::DVec3;
-use render::{LayerMesh, OrbitCamera, Projection, Scene, SceneStyle, ViewPreset};
+use render::{LayerMesh, OrbitCamera, PreparedLayer, Projection, Scene, SceneStyle, ViewPreset};
 
 pub use geometry::pick::PickRay;
 pub use render;
@@ -61,7 +61,14 @@ impl Viewport {
 
     /// Replaces the displayed geometry; `fit` also frames the camera on it.
     pub fn set_layers(&mut self, device: &wgpu::Device, layers: &[LayerMesh<'_>], fit: bool) {
-        self.scene.set_layers(device, layers);
+        let prepared: Vec<PreparedLayer> = layers.iter().map(PreparedLayer::new).collect();
+        self.set_prepared(device, &prepared, fit);
+    }
+
+    /// The same with layers prepared in another thread, not to stop the
+    /// interface on large models.
+    pub fn set_prepared(&mut self, device: &wgpu::Device, layers: &[PreparedLayer], fit: bool) {
+        self.scene.set_prepared(device, layers);
         if fit {
             self.fit();
         }

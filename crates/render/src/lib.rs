@@ -16,5 +16,5 @@ pub mod scene;
 pub use camera::{OrbitCamera, Projection, ViewPreset};
 #[cfg(not(target_arch = "wasm32"))]
 pub use headless::{HeadlessGpu, Image, RenderError, render_image};
-pub use scene::{LayerKind, LayerMesh, OUTPUT_FORMAT, Scene, SceneStyle};
+pub use scene::{LayerKind, LayerMesh, OUTPUT_FORMAT, PreparedLayer, Scene, SceneStyle};
 pub use wgpu;

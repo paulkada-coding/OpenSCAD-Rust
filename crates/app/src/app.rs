@@ -14,7 +14,7 @@ use geometry::glam::{DMat4, DVec3};
 use geometry::{Aabb, Mesh};
 use mesh_io::StlFormat;
 use mesher::{RenderOutput, Shape};
-use render::{LayerKind, LayerMesh, Projection, ViewPreset};
+use render::{LayerKind, LayerMesh, PreparedLayer, Projection, ViewPreset};
 use scad_syntax::TextRange;
 use scad_syntax::edit::{TextEdit, apply_edits, text_change};
 
@@ -186,7 +186,8 @@ impl Document {
 
 struct PendingMesh {
     path: PathBuf,
-    result: Receiver<Result<Mesh, String>>,
+    /// The mesh, and how the 3D view shows it.
+    result: Receiver<Result<(Mesh, PreparedLayer), String>>,
 }
 
 enum Status {
@@ -405,7 +406,14 @@ impl ViewerApp {
         let ctx = ctx.clone();
         let source = path.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(read_mesh_file(&source));
+            let _ = sender.send(read_mesh_file(&source).map(|mesh| {
+                let layer = PreparedLayer::new(&LayerMesh {
+                    kind: LayerKind::Model,
+                    mesh: &mesh,
+                    colors: None,
+                });
+                (mesh, layer)
+            }));
             ctx.request_repaint();
         });
         self.status = Status::Info(format!("Loading {}…", file_name(&path)));
@@ -432,7 +440,7 @@ impl ViewerApp {
         self.loading_mesh = None;
 
         match outcome {
-            Ok(mesh) => {
+            Ok((mesh, layer)) => {
                 let reloading = self
                     .document
                     .as_ref()
@@ -451,11 +459,7 @@ impl ViewerApp {
                     file_name(&path),
                     mesh.triangle_count()
                 ));
-                self.show_geometry(&[LayerMesh {
-                    kind: LayerKind::Model,
-                    mesh: &mesh,
-                    colors: None,
-                }]);
+                self.show_geometry(&[layer]);
                 self.elements.model_changed();
                 if let Some(doc) = &mut self.document {
                     doc.dependencies = vec![(path.clone(), modified_time(&path))];
@@ -539,7 +543,7 @@ impl ViewerApp {
             Shape::Planar { fill, .. } if !fill.is_empty() => Some(fill.clone()),
             _ => None,
         };
-        doc.colors = output.triangle_colors();
+        doc.colors = result.colors;
         let has_model = doc.model().is_some();
         let older = std::mem::replace(&mut doc.provenance, result.provenance.filter(|_| has_model));
         doc.generation = result.generation;
@@ -593,22 +597,20 @@ impl ViewerApp {
         let frame = !doc.framed && doc.stats.is_some();
         doc.framed |= frame;
 
-        let colors = viewport_colors(&doc.colors);
-        let layers = layers_of(&output, &colors);
-        self.show_geometry(&layers);
+        self.show_geometry(&result.layers);
         self.update_highlight(followed.is_some());
         if frame {
             self.viewport.fit();
         }
     }
 
-    fn show_geometry(&mut self, layers: &[LayerMesh<'_>]) {
+    fn show_geometry(&mut self, layers: &[PreparedLayer]) {
         let fit = self
             .document
             .as_ref()
             .is_some_and(|d| d.kind == DocumentKind::Mesh);
         self.viewport
-            .set_layers(&self.render_state.device, layers, fit);
+            .set_prepared(&self.render_state.device, layers, fit);
     }
 
     // ---------------------------------------------------------- selection
