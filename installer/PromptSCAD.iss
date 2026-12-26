@@ -1,16 +1,18 @@
-; Inno Setup script for OpenSCAD-Rust (per-user, no administrator rights).
+; Inno Setup script for PromptSCAD (per-user, no administrator rights).
 ; Build locally from the repository root:
-;   iscc /DAppVersion=0.1.0 installer\OpenSCAD-Rust.iss
+;   iscc /DAppVersion=0.1.0 installer\PromptSCAD.iss
 ; Override BinaryDir when testing binaries from another folder:
-;   iscc /DAppVersion=0.1.0 /DBinaryDir=..\target\debug installer\OpenSCAD-Rust.iss
+;   iscc /DAppVersion=0.1.0 /DBinaryDir=..\target\debug installer\PromptSCAD.iss
 
-#define MyAppName "OpenSCAD-Rust"
+#define MyAppName "PromptSCAD"
 #define MyAppExeName MyAppName + ".exe"
-#define MyAppPublisher "OpenSCAD-Rust Contributors"
-#define MyAppURL "https://github.com/paulkada-coding/OpenSCAD-Rust"
+; Name of the app up to version 0.4.0: an update removes what had this name.
+#define OldAppName "OpenSCAD-Rust"
+#define MyAppPublisher "PromptSCAD Contributors"
+#define MyAppURL "https://github.com/paulkada-coding/PromptSCAD"
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #define AppVersion "0.5.0"
 #endif
 
 #ifndef BinaryDir
@@ -18,7 +20,8 @@
 #endif
 
 [Setup]
-; Fixed GUID: never change this across versions so updates upgrade in place.
+; Fixed GUID: never change this across versions so updates upgrade in place
+; (also in the folder of the old name, where the uninstaller is).
 AppId={{C12A00F1-4BAF-4AF5-8AC1-EAFA2BA5E4E1}
 AppName={#MyAppName}
 AppVersion={#AppVersion}
@@ -53,6 +56,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "associate_scad"; Description: "Associate .scad files with {#MyAppName}"; GroupDescription: "File associations:"; Flags: unchecked
 
+[InstallDelete]
+Type: files; Name: "{app}\{#OldAppName}.exe"
+Type: files; Name: "{autoprograms}\{#OldAppName}.lnk"
+Type: files; Name: "{autodesktop}\{#OldAppName}.lnk"
+
 [Files]
 Source: "{#BinaryDir}\app.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "{#BinaryDir}\scadr.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -69,6 +77,9 @@ Root: HKCU; Subkey: "Software\Classes\.scad"; ValueType: string; ValueName: ""; 
 Root: HKCU; Subkey: "Software\Classes\{#MyAppName}.scad"; ValueType: string; ValueName: ""; ValueData: "OpenSCAD Source File"; Flags: uninsdeletekey; Tasks: associate_scad
 Root: HKCU; Subkey: "Software\Classes\{#MyAppName}.scad\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: associate_scad
 Root: HKCU; Subkey: "Software\Classes\{#MyAppName}.scad\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: associate_scad
+; Windows may remember the old type as the user's choice for .scad files: where it exists, it opens the new app.
+Root: HKCU; Subkey: "Software\Classes\{#OldAppName}.scad\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Check: OldTypeExists
+Root: HKCU; Subkey: "Software\Classes\{#OldAppName}.scad\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Check: OldTypeExists
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
@@ -105,6 +116,11 @@ begin
     WaitForSingleObject(Handle, WAIT_SECONDS * 1000);
     CloseHandle(Handle);
   end;
+end;
+
+function OldTypeExists: Boolean;
+begin
+  Result := RegKeyExists(HKCU, 'Software\Classes\{#OldAppName}.scad');
 end;
 
 function ShouldRelaunch: Boolean;

@@ -1,5 +1,7 @@
 # Review guide: `release-installer` (Distribution, installer, in-app update)
 
+> Written when the app was called OpenSCAD-Rust. It is PromptSCAD since version 0.5.0.
+
 Branch: `release-installer` (from `main` at `1f4486d`).
 
 ## Summary

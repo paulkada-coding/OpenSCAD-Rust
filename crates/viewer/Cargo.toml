@@ -9,8 +9,8 @@ description = "Interactive 3D viewport widget for egui (desktop and web)"
 [dependencies]
 egui = "0.38.1"
 egui-wgpu = "0.38.1"
-geometry = { version = "0.4.0", path = "../geometry" }
-render = { version = "0.4.0", path = "../render" }
+geometry = { version = "0.5.0", path = "../geometry" }
+render = { version = "0.5.0", path = "../render" }
 
 [lints]
 workspace = true

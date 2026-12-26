@@ -1,7 +1,7 @@
 //! Embeds the application icon and Windows version metadata into `app.exe`.
 
 #[cfg(windows)]
-const PRODUCT_NAME: &str = "OpenSCAD-Rust";
+const PRODUCT_NAME: &str = "PromptSCAD";
 
 fn main() {
     #[cfg(windows)]

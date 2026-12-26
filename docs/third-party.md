@@ -1,6 +1,6 @@
 # Code and drawings taken from other projects
 
-OpenSCAD-Rust is GPL-3.0-or-later. These parts come from projects with a compatible license, whose notice has to stay with them.
+PromptSCAD is GPL-3.0-or-later. These parts come from projects with a compatible license, whose notice has to stay with them.
 The libraries and fonts included in the repository are listed in the [README](../README.md#license).
 
 ## Lucide

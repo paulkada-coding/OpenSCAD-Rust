@@ -1,6 +1,6 @@
 //! In-app update check, verified installer download, and silent relaunch.
 //!
-//! Talks only to the public GitHub Releases API (or `OPENSCAD_RUST_UPDATE_URL`
+//! Talks only to the public GitHub Releases API (or `PROMPTSCAD_UPDATE_URL`
 //! in debug builds, for developer testing) with a generic `User-Agent`, no tokens, and no
 //! telemetry. Self-update runs only when the app is installed via Inno Setup
 //! (detected by `unins000.exe` next to the executable); portable or `cargo run`
@@ -23,7 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::{APP_NAME, APP_VERSION};
 
 /// Repository `<owner>/<name>` used for release checks and About links.
-pub const GITHUB_REPO: &str = "paulkada-coding/OpenSCAD-Rust";
+pub const GITHUB_REPO: &str = "paulkada-coding/PromptSCAD";
 
 /// Persistence key in `eframe::Storage`.
 pub const STORAGE_KEY: &str = "update_state";
@@ -32,7 +32,7 @@ pub const STORAGE_KEY: &str = "update_state";
 pub const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// Developer-only override pointing to a local fake `releases/latest` JSON URL.
-const OVERRIDE_URL_ENV: &str = "OPENSCAD_RUST_UPDATE_URL";
+const OVERRIDE_URL_ENV: &str = "PROMPTSCAD_UPDATE_URL";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -531,7 +531,7 @@ fn create_fresh_temp_dir() -> std::io::Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     for attempt in 0..16u32 {
-        let candidate = base.join(format!("openscad-rust-update-{pid}-{nanos}-{attempt}"));
+        let candidate = base.join(format!("promptscad-update-{pid}-{nanos}-{attempt}"));
         match fs::create_dir(&candidate) {
             Ok(()) => return Ok(candidate),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -545,7 +545,7 @@ fn create_fresh_temp_dir() -> std::io::Result<PathBuf> {
 }
 
 /// Launches the verified Inno Setup installer silently with `/RELAUNCH` so it
-/// upgrades in place and restarts `OpenSCAD-Rust.exe`. `/WAITPID` makes the
+/// upgrades in place and restarts `PromptSCAD.exe`. `/WAITPID` makes the
 /// installer wait for this process to quit (the caller closes the app right
 /// after). No `/FORCECLOSEAPPLICATIONS`: another open window of the app may
 /// hold unsaved work, so the update fails rather than killing it.
@@ -853,15 +853,20 @@ mod tests {
         "tag_name": "v0.2.0",
         "draft": false,
         "prerelease": false,
-        "html_url": "https://github.com/paulkada-coding/OpenSCAD-Rust/releases/tag/v0.2.0",
+        "html_url": "https://github.com/paulkada-coding/PromptSCAD/releases/tag/v0.2.0",
         "assets": [
             {
-                "name": "OpenSCAD-Rust-0.2.0-portable.zip",
+                "name": "OpenSCAD-Rust-0.2.0-setup.exe",
+                "browser_download_url": "https://example.test/old-name-setup.exe",
+                "size": 98765
+            },
+            {
+                "name": "PromptSCAD-0.2.0-portable.zip",
                 "browser_download_url": "https://example.test/portable.zip",
                 "size": 12345
             },
             {
-                "name": "OpenSCAD-Rust-0.2.0-setup.exe",
+                "name": "PromptSCAD-0.2.0-setup.exe",
                 "browser_download_url": "https://example.test/setup.exe",
                 "size": 98765
             },
@@ -898,7 +903,7 @@ mod tests {
         assert_eq!(release.version, "0.2.0");
         assert_eq!(
             release.setup_asset.as_ref().map(|a| a.name.as_str()),
-            Some("OpenSCAD-Rust-0.2.0-setup.exe")
+            Some("PromptSCAD-0.2.0-setup.exe")
         );
         assert_eq!(
             release.checksums_asset.as_ref().map(|a| a.name.as_str()),
@@ -919,19 +924,19 @@ mod tests {
     fn parses_sha256sums_formats() {
         let sums = "\
 # comment\r\n\
-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA  OpenSCAD-Rust-0.2.0-setup.exe\r\n\
-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *OpenSCAD-Rust-0.2.0-portable.zip\n";
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA  PromptSCAD-0.2.0-setup.exe\r\n\
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *PromptSCAD-0.2.0-portable.zip\n";
 
         assert_eq!(
-            find_expected_sha256(sums, "OpenSCAD-Rust-0.2.0-setup.exe").unwrap(),
+            find_expected_sha256(sums, "PromptSCAD-0.2.0-setup.exe").unwrap(),
             Some("a".repeat(64))
         );
         assert_eq!(
-            find_expected_sha256(sums, "OpenSCAD-Rust-0.2.0-portable.zip").unwrap(),
+            find_expected_sha256(sums, "PromptSCAD-0.2.0-portable.zip").unwrap(),
             Some("b".repeat(64))
         );
         assert_eq!(find_expected_sha256(sums, "missing.exe").unwrap(), None);
-        assert!(find_expected_sha256("short  OpenSCAD-Rust-0.2.0-setup.exe", "x").is_err());
+        assert!(find_expected_sha256("short  PromptSCAD-0.2.0-setup.exe", "x").is_err());
     }
 
     #[test]
@@ -945,7 +950,7 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *OpenSCAD-Rust-
 
     #[test]
     fn rejects_unsafe_asset_names_and_urls() {
-        assert!(is_safe_asset_name("OpenSCAD-Rust-0.2.0-setup.exe"));
+        assert!(is_safe_asset_name("PromptSCAD-0.2.0-setup.exe"));
         for bad in ["", "..", "..\\evil.exe", "a/b.exe", "C:evil.exe"] {
             assert!(!is_safe_asset_name(bad), "{bad:?}");
         }
@@ -1033,7 +1038,7 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *OpenSCAD-Rust-
     fn local_fake_release_verifies_checksum_and_deletes_on_mismatch() {
         let payload = b"fake-installer-binary-payload-v0.2.0".to_vec();
         let valid_hash = format_sha256_hex(&Sha256::digest(&payload));
-        let valid_sums = format!("{valid_hash}  OpenSCAD-Rust-0.2.0-setup.exe\n");
+        let valid_sums = format!("{valid_hash}  PromptSCAD-0.2.0-setup.exe\n");
 
         let (base, server) = spawn_http_server(
             vec![
@@ -1048,7 +1053,7 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *OpenSCAD-Rust-
                             "html_url": "http://127.0.0.1/releases/v0.2.0",
                             "assets": [
                                 {{
-                                    "name": "OpenSCAD-Rust-0.2.0-setup.exe",
+                                    "name": "PromptSCAD-0.2.0-setup.exe",
                                     "browser_download_url": "PLACEHOLDER/setup.exe",
                                     "size": {}
                                 }},
@@ -1093,7 +1098,7 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *OpenSCAD-Rust-
         cleanup_temp_dir(&temp_dir);
 
         // Now serve a mismatched checksum and verify the download is rejected and deleted.
-        let bad_sums = format!("{}  OpenSCAD-Rust-0.2.0-setup.exe\n", "0".repeat(64));
+        let bad_sums = format!("{}  PromptSCAD-0.2.0-setup.exe\n", "0".repeat(64));
         let (bad_base, bad_server) = spawn_http_server(
             vec![
                 ("/SHA256SUMS.txt", 200, bad_sums.into_bytes()),

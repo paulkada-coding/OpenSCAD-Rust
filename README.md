@@ -2,15 +2,15 @@
 
 <img src="crates/app/assets/icon.png" width="96" alt="">
 
-# OpenSCAD-Rust
+# PromptSCAD
 
 **Parametric 3D modelling with OpenSCAD code and with the mouse, in one fast desktop app.**
 
-[![CI](https://github.com/paulkada-coding/OpenSCAD-Rust/actions/workflows/ci.yml/badge.svg)](https://github.com/paulkada-coding/OpenSCAD-Rust/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/paulkada-coding/OpenSCAD-Rust)](https://github.com/paulkada-coding/OpenSCAD-Rust/releases/latest)
+[![CI](https://github.com/paulkada-coding/PromptSCAD/actions/workflows/ci.yml/badge.svg)](https://github.com/paulkada-coding/PromptSCAD/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/paulkada-coding/PromptSCAD)](https://github.com/paulkada-coding/PromptSCAD/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
-[**Download for Windows**](https://github.com/paulkada-coding/OpenSCAD-Rust/releases/latest) ·
+[**Download for Windows**](https://github.com/paulkada-coding/PromptSCAD/releases/latest) ·
 [Features](#features) · [Compatibility](#compatibility) · [Command line](#command-line-scadr) · [Build](#build-and-run) · [Roadmap](#roadmap)
 
 <picture>
@@ -20,7 +20,7 @@
 
 </div>
 
-OpenSCAD-Rust opens your `.scad` files, shows them on the GPU and exports them for 3D printing. Its OpenSCAD engine is
+PromptSCAD opens your `.scad` files, shows them on the GPU and exports them for 3D printing. Its OpenSCAD engine is
 **written from scratch in Rust**: OpenSCAD does not need to be installed.
 
 - **Code and mouse together.** Push a face, move an object or round an edge: the app changes the OpenSCAD code for you, and keeps
@@ -30,8 +30,8 @@ OpenSCAD-Rust opens your `.scad` files, shows them on the GPU and exports them f
 - **Fast.** Booleans with [Manifold](https://github.com/elalish/manifold), drawing with Vulkan or DirectX 12, and a live preview while
   you type or drag a slider.
 
-> **Early development.** The language, the 3D view, the parameters and the modelling tools work; the name may still change. The
-> pictures show the `main` branch: its new layout comes after version 0.4.0.
+> **Early development.** The language, the 3D view, the parameters and the modelling tools work; an AI assistant is planned.
+> The app was called OpenSCAD-Rust up to version 0.4.0: installed copies update to the new name by themselves, with their settings.
 
 ## Features
 
@@ -84,10 +84,10 @@ almost all builtin functions, `echo`/`assert`, `text()` with bundled fonts,
 
 ## Download
 
-Pre-built Windows binaries are published on the [GitHub Releases](https://github.com/paulkada-coding/OpenSCAD-Rust/releases) page (Windows 10 and 11):
+Pre-built Windows binaries are published on the [GitHub Releases](https://github.com/paulkada-coding/PromptSCAD/releases) page (Windows 10 and 11):
 
-- **Installer (`OpenSCAD-Rust-<version>-setup.exe`)** — recommended. Installs per user into `%LOCALAPPDATA%\Programs\OpenSCAD-Rust` without administrator rights, adds a Start menu shortcut (desktop shortcut and `.scad` file association are optional), includes `scadr.exe`, and supports one-click in-app updates.
-- **Portable ZIP (`OpenSCAD-Rust-<version>-portable.zip`)** — extract anywhere and run `OpenSCAD-Rust.exe` (`scadr.exe` is included). Portable copies notify you when a new version is out and link to the Releases page.
+- **Installer (`PromptSCAD-<version>-setup.exe`)** — recommended. Installs per user into `%LOCALAPPDATA%\Programs\PromptSCAD` without administrator rights, adds a Start menu shortcut (desktop shortcut and `.scad` file association are optional), includes `scadr.exe`, and supports one-click in-app updates.
+- **Portable ZIP (`PromptSCAD-<version>-portable.zip`)** — extract anywhere and run `PromptSCAD.exe` (`scadr.exe` is included). Portable copies notify you when a new version is out and link to the Releases page.
 - **Checksums (`SHA256SUMS.txt`)** — SHA-256 digests for both packages.
 
 > **Note (Windows SmartScreen):** The executables and installer are not code-signed yet. On first run, Windows may show *"Windows protected your PC"*; click **More info → Run anyway**.
@@ -156,8 +156,8 @@ Windows 10/11 only for now (the code is meant to be portable to macOS and Linux,
   [OpenSCAD Nightly](https://openscad.org/downloads.html#snapshots).
 
 ```powershell
-git clone https://github.com/paulkada-coding/OpenSCAD-Rust.git
-cd OpenSCAD-Rust
+git clone https://github.com/paulkada-coding/PromptSCAD.git
+cd PromptSCAD
 cargo run -p app                          # start the app
 cargo run -p app -- examples\desk_organizer.scad  # open a file directly
 cargo build --release -p app -p scadr     # optimized executables in target\release

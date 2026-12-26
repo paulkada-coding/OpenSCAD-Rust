@@ -15,14 +15,20 @@ mod tree;
 mod update;
 mod worker;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow, bail};
 use eframe::{egui, egui_wgpu};
 use render::{HeadlessGpu, OrbitCamera, Scene};
 
-pub const APP_NAME: &str = "OpenSCAD-Rust";
+pub const APP_NAME: &str = "PromptSCAD";
+
+/// Folder name for the saved settings and the state of the window.
+const APP_ID: &str = "promptscad";
+
+/// `APP_ID` up to version 0.4.0, when the app was called OpenSCAD-Rust.
+const OLD_APP_ID: &str = "openscad-rust";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
 const USAGE: &str = "usage: app [file.scad|file.stl|file.3mf] | app --render-png <input.scad|.stl|.3mf> <output.png> [WIDTHxHEIGHT]";
@@ -54,11 +60,27 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+/// Copies the settings saved under the old name of the app, the first time it
+/// starts with the new one.
+fn keep_old_settings(old: &Path, new: &Path) -> std::io::Result<()> {
+    const FILE: &str = "app.ron";
+    let (from, to) = (old.join(FILE), new.join(FILE));
+    if to.exists() || !from.is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(new)?;
+    std::fs::copy(from, to).map(|_| ())
+}
+
 fn run_gui(initial: Option<PathBuf>) -> anyhow::Result<()> {
+    if let (Some(old), Some(new)) = (eframe::storage_dir(OLD_APP_ID), eframe::storage_dir(APP_ID))
+        && let Err(err) = keep_old_settings(&old, &new)
+    {
+        log::warn!("Cannot copy the settings of {OLD_APP_ID}: {err}");
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_NAME)
-        // Folder name for saved settings and window state.
-        .with_app_id("openscad-rust")
+        .with_app_id(APP_ID)
         .with_inner_size([1400.0, 900.0])
         .with_min_inner_size([640.0, 400.0])
         .with_drag_and_drop(true);
@@ -174,4 +196,29 @@ fn parse_size(text: &str) -> anyhow::Result<(u32, u32)> {
         bail!("size out of range: {w}x{h}");
     }
     Ok((w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_of_the_old_name_are_copied_once() {
+        let base = std::env::temp_dir().join(format!("promptscad-settings-{}", std::process::id()));
+        let (old, new) = (base.join("old"), base.join("new").join("data"));
+        // Nothing saved under the old name.
+        keep_old_settings(&old, &new).unwrap();
+        assert!(!new.exists());
+
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("app.ron"), "old").unwrap();
+        keep_old_settings(&old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(new.join("app.ron")).unwrap(), "old");
+
+        // Later changes are not overwritten.
+        std::fs::write(new.join("app.ron"), "new").unwrap();
+        keep_old_settings(&old, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(new.join("app.ron")).unwrap(), "new");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

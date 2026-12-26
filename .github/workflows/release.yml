@@ -10,7 +10,10 @@ permissions:
   contents: read
 
 env:
-  APP_NAME: OpenSCAD-Rust
+  APP_NAME: PromptSCAD
+  # Versions up to 0.4.0 only update from an installer with the old name:
+  # every release has a copy of it.
+  OLD_APP_NAME: OpenSCAD-Rust
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -84,6 +87,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           & "${{ steps.inno.outputs.iscc }}" "/DAppVersion=${{ steps.meta.outputs.version }}" "installer\${{ env.APP_NAME }}.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          $version = "${{ steps.meta.outputs.version }}"
+          Copy-Item "out\${{ env.APP_NAME }}-$version-setup.exe" "out\${{ env.OLD_APP_NAME }}-$version-setup.exe"
 
       - name: Package portable zip
         shell: pwsh
@@ -105,7 +111,8 @@ jobs:
           $version = "${{ steps.meta.outputs.version }}"
           $files = @(
             "${{ env.APP_NAME }}-$version-setup.exe",
-            "${{ env.APP_NAME }}-$version-portable.zip"
+            "${{ env.APP_NAME }}-$version-portable.zip",
+            "${{ env.OLD_APP_NAME }}-$version-setup.exe"
           )
           $lines = foreach ($name in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 "out\$name").Hash.ToLowerInvariant()
@@ -123,6 +130,7 @@ jobs:
           path: |
             out/${{ env.APP_NAME }}-${{ steps.meta.outputs.version }}-setup.exe
             out/${{ env.APP_NAME }}-${{ steps.meta.outputs.version }}-portable.zip
+            out/${{ env.OLD_APP_NAME }}-${{ steps.meta.outputs.version }}-setup.exe
             out/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -142,5 +150,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: dist/*
+          body: |
+            **Download `${{ env.APP_NAME }}-${{ needs.build.outputs.version }}-setup.exe`** (installer) or the portable ZIP.
+            `${{ env.OLD_APP_NAME }}-${{ needs.build.outputs.version }}-setup.exe` is the same installer, for the updates of the versions
+            up to 0.4.0, when the app was called ${{ env.OLD_APP_NAME }}.
           generate_release_notes: true
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}

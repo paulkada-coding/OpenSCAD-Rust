@@ -66,7 +66,7 @@ pub fn rgb8(rgba: [f64; 4]) -> Option<Rgb8> {
 }
 
 /// Default `Application` metadata.
-pub const APPLICATION: &str = "OpenSCAD-Rust (https://github.com/paulkada-coding/OpenSCAD-Rust)";
+pub const APPLICATION: &str = "PromptSCAD (https://github.com/paulkada-coding/PromptSCAD)";
 
 /// `2026-11-28T16:39:08Z`: a time in UTC, as 3MF `CreationDate` metadata.
 pub fn creation_date(time: SystemTime) -> String {

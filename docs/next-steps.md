@@ -330,11 +330,10 @@ Goal for the user: never compile Rust again. Download an installer from GitHub, 
 administrator rights, and update from inside the app with one click.
 
 Product decisions already taken by the user (do not change them):
-- Product name for now: **OpenSCAD-Rust** (exe, installer, Start menu). The final name will come
-  later, so keep it in **one place** per file type (a constant in Rust, a `#define` in the
+- Product name: **PromptSCAD** (exe, installer, Start menu; OpenSCAD-Rust up to version 0.4.0). Keep it in **one place** per file type (a constant in Rust, a `#define` in the
   installer script, an `env` in the workflow).
 - Installer: **per user, no administrator rights** (Inno Setup, `PrivilegesRequired=lowest`,
-  installed in `{localappdata}\Programs\OpenSCAD-Rust`), so updates are silent, without UAC.
+  installed in `{localappdata}\Programs\PromptSCAD`), so updates are silent, without UAC.
 - Updates: **check at startup + button**. At startup the app asks GitHub whether a newer release
   exists (at most once a day, can be turned off in Settings) and shows a notice; a button
   downloads, installs and restarts. "Help → Check for updates…" checks on demand.
@@ -351,8 +350,8 @@ not push, do not create tags or releases, do not merge: Claude reviews and merge
   `CMAKE_GENERATOR` workaround (see CLAUDE.md "Development environment"); CI already builds
   Manifold, imitate `ci.yml`.
 - Assets of the release, with the version in the names:
-  - `OpenSCAD-Rust-<version>-setup.exe` (the installer);
-  - `OpenSCAD-Rust-<version>-portable.zip` (`OpenSCAD-Rust.exe`, `scadr.exe`, `LICENSE`,
+  - `PromptSCAD-<version>-setup.exe` (the installer);
+  - `PromptSCAD-<version>-portable.zip` (`PromptSCAD.exe`, `scadr.exe`, `LICENSE`,
     `README.md`);
   - `SHA256SUMS.txt` (`<sha256>  <file name>` lines, lowercase hex, for both files).
 - Inno Setup: use it if the runner has it, otherwise install it (e.g. `choco install innosetup
@@ -371,12 +370,12 @@ not push, do not create tags or releases, do not merge: Claude reviews and merge
   crate, `[target.'cfg(windows)'.build-dependencies]`), with version info (product name,
   version from `CARGO_PKG_VERSION`, description). Also set it as the window icon in eframe
   (`ViewportBuilder::with_icon`). The build must keep working on Linux and for wasm32 (CI).
-- The installed exe is named `OpenSCAD-Rust.exe` (rename in the installer/zip, keep the crate
+- The installed exe is named `PromptSCAD.exe` (rename in the installer/zip, keep the crate
   name `app` so `cargo run -p app` still works).
 
-#### C. Installer (`installer/OpenSCAD-Rust.iss`)
+#### C. Installer (`installer/PromptSCAD.iss`)
 - Fixed `AppId` GUID (generate one once, never change it: updates depend on it),
-  `PrivilegesRequired=lowest`, `DefaultDirName={localappdata}\Programs\OpenSCAD-Rust`,
+  `PrivilegesRequired=lowest`, `DefaultDirName={localappdata}\Programs\PromptSCAD`,
   `DisableProgramGroupPage=yes`, Start menu shortcut, optional desktop shortcut (unchecked task),
   optional `.scad` file association for the current user (unchecked task, `HKCU` only),
   uninstaller, `LICENSE` shown, `scadr.exe` installed next to the app, the icon,
@@ -390,13 +389,13 @@ not push, do not create tags or releases, do not merge: Claude reviews and merge
   silent mode with relaunch, and uninstall. Use `out\` for temporary files.
 
 #### D. In-app update (`crates/app/src/update.rs`)
-- Source of truth: `https://api.github.com/repos/paulkada-coding/OpenSCAD-Rust/releases/latest`
+- Source of truth: `https://api.github.com/repos/paulkada-coding/PromptSCAD/releases/latest`
   (repository owner/name in one constant). Ignore drafts; pre-releases are never offered (the
   `latest` endpoint already skips them). Compare the tag (strip `v`) with
   `env!("CARGO_PKG_VERSION")` using semantic versioning (the `semver` crate is fine).
 - HTTP: a small blocking client in a background thread (`ureq` with rustls is preferred over
   `reqwest` + `tokio`: fewer dependencies); `serde_json` for the response. Send only a generic
-  `User-Agent: OpenSCAD-Rust/<version>` and `Accept: application/vnd.github+json`; no personal
+  `User-Agent: PromptSCAD/<version>` and `Accept: application/vnd.github+json`; no personal
   data, no tokens, no telemetry. Timeouts (e.g. 10 s connect, 60 s read); handle the GitHub rate
   limit (HTTP 403/429) as "try later".
 - Install flow (button "Update to vX.Y.Z" in a notice and in the Help menu):
@@ -415,7 +414,7 @@ not push, do not create tags or releases, do not merge: Claude reviews and merge
   silent (logged), failures of a manual check are shown. New setting in Settings: "Check for
   updates at startup" (default on). Add `#[serde(default)]` where needed so existing
   `app.ron` files still load.
-- UI: a Help menu with "Check for updates…" and "About OpenSCAD-Rust" (version, license
+- UI: a Help menu with "Check for updates…" and "About PromptSCAD" (version, license
   GPL-3.0-or-later, link to the repository). The notice must not steal focus or block work.
 - Unit tests without network: version comparison (including pre-release tags), picking the
   setup asset from a sample GitHub JSON response, parsing `SHA256SUMS.txt`, checksum mismatch.
