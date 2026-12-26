@@ -58,6 +58,13 @@ const MIN_CYLINDER_SIDES: [usize; 2] = [4, 3];
 const MIN_UNEVEN_SIDES: usize = 6;
 /// Sides are alike when the ratio of their widths is in this range.
 const ALIKE_WIDTHS: std::ops::RangeInclusive<f64> = 0.55..=2.5;
+/// When what grows from two facets turns out not to be a cylinder, the search
+/// does not start again from the nearest of its facets, one in this many: it
+/// would nearly always grow the same way, and every strip of a fine sphere
+/// would be followed again from each of its sides. From farther away it can
+/// grow differently: with 4 instead of 8, small roundings next to others of
+/// slightly different radius are lost.
+const RETRY_SPACING: usize = 8;
 /// Fewest facets of another curved face.
 const MIN_CURVED_FACETS: u32 = 5;
 /// A facet this many times wider than its neighbors is a flat face.
@@ -548,7 +555,7 @@ impl<'a> Curved<'a> {
     /// Assigns every facet to a group (facets of the same group form one
     /// face), and returns the cylinders found, each with its facets.
     fn join(&self) -> (Vec<u32>, Vec<Cylinder>) {
-        let cylinders = self.find_cylinders();
+        let cylinders = self.find_cylinders(&mut Search::new(self));
         let count = self.facets.len();
         let mut group: Vec<u32> = (0..count as u32).collect();
         let mut taken = vec![false; count];
@@ -632,7 +639,7 @@ impl<'a> Curved<'a> {
         wider > total * 0.5
     }
 
-    fn find_cylinders(&self) -> Vec<Cylinder> {
+    fn find_cylinders(&self, search: &mut Search) -> Vec<Cylinder> {
         let count = self.facets.len();
         // Longest links first: the sides of a cylinder before the small facets
         // of a sphere at its end.
@@ -648,11 +655,15 @@ impl<'a> Curved<'a> {
                 .then(a.cmp(&b))
         });
 
-        let mut search = Search {
-            used: Vec::new(),
-            stamps: vec![0; count],
-            stamp: 0,
-        };
+        // Facets connected by links: a search never leaves the region it starts
+        // in, and depends on nothing outside it.
+        let mut region: Vec<u32> = (0..count as u32).collect();
+        for link in &self.links {
+            let [a, b] = link.facets.map(|f| root(&mut region, f));
+            region[a.max(b) as usize] = a.min(b);
+        }
+        // Regions where a cylinder was found.
+        let mut changed = vec![false; count];
         let mut owner = vec![NONE; count];
         // Facets of slices of larger curved surfaces.
         let mut sliced = vec![false; count];
@@ -662,13 +673,23 @@ impl<'a> Curved<'a> {
             .into_iter()
             .chain([(MIN_UNEVEN_SIDES, true)]);
         for (fewest_sides, uneven) in passes {
-            search.used = vec![false; self.links.len()];
+            if fewest_sides == MIN_CYLINDER_SIDES[1] {
+                // Accepting fewer sides makes a difference only where there
+                // were too few; the rest would give the same results again,
+                // unless some of the facets are now taken.
+                for (i, link) in self.links.iter().enumerate() {
+                    if search.few_sides[i] || changed[root(&mut region, link.facets[0]) as usize] {
+                        search.used[i] = false;
+                    }
+                }
+            } else {
+                search.used = vec![false; self.links.len()];
+            }
             for &seed in &order {
                 if search.used[seed as usize] {
                     continue;
                 }
-                let Some(cylinder) = self.grow(seed, fewest_sides, uneven, &owner, &mut search)
-                else {
+                let Some(cylinder) = self.grow(seed, fewest_sides, uneven, &owner, search) else {
                     continue;
                 };
                 if self.is_slice(&cylinder, |f| search.contains(f)) {
@@ -680,6 +701,7 @@ impl<'a> Curved<'a> {
                 for &f in &cylinder.facets {
                     owner[f as usize] = cylinders.len() as u32;
                 }
+                changed[root(&mut region, cylinder.facets[0]) as usize] = true;
                 cylinders.push(cylinder);
             }
         }
@@ -721,22 +743,48 @@ impl<'a> Curved<'a> {
     ) -> Option<Cylinder> {
         search.used[seed as usize] = true;
         let start = self.start(seed, uneven, owner)?;
-        ARC_TOLERANCES
-            .iter()
-            .enumerate()
-            .find_map(|(i, &tolerance)| {
-                let cylinder = self.extend(start.clone(), tolerance, owner, search)?;
+        // The facets of the last attempt, and how many of them, the nearest to
+        // the seed, not to start from again.
+        let mut failed: Option<(Cylinder, usize)> = None;
+        for (i, &tolerance) in ARC_TOLERANCES.iter().enumerate() {
+            let Some((cylinder, exact)) = self.extend(start.clone(), tolerance, owner, search)
+            else {
+                continue;
+            };
+            let mut few = false;
+            if exact {
                 let sides = self.count_sides(&cylinder);
-                let accepted = sides >= fewest_sides
+                few = sides < MIN_CYLINDER_SIDES[0];
+                if sides >= fewest_sides
                     && (i == 0 && sides >= MIN_CYLINDER_SIDES[0]
-                        || self.is_isolated(&cylinder, owner, search));
-                accepted.then(|| {
-                    for link in self.inner_sides(&cylinder, search) {
-                        search.used[link as usize] = true;
-                    }
-                    cylinder
-                })
-            })
+                        || self.is_isolated(&cylinder, owner, search))
+                {
+                    self.skip(&cylinder, cylinder.facets.len(), search);
+                    return Some(cylinder);
+                }
+            }
+            search.few_sides[seed as usize] |= few;
+            let near = cylinder.facets.len() / RETRY_SPACING;
+            let near = failed.map_or(near, |(_, other)| near.min(other));
+            failed = Some((cylinder, near));
+        }
+        if let Some((cylinder, near)) = failed {
+            self.skip(&cylinder, near, search);
+        }
+        None
+    }
+
+    /// Starts no other search from the lines along the first `count` facets of
+    /// a cylinder, those nearest to where it was grown from.
+    fn skip(&self, cylinder: &Cylinder, count: usize, search: &mut Search) {
+        for &facet in &cylinder.facets[..count] {
+            for &i in self.links_of.get(facet) {
+                if search.contains(self.links[i as usize].other(facet)) && self.is_side(cylinder, i)
+                {
+                    search.used[i as usize] = true;
+                }
+            }
+        }
     }
 
     /// The cylinder through the two facets of a link, if they can be two sides
@@ -796,15 +844,17 @@ impl<'a> Curved<'a> {
         })
     }
 
-    /// Adds neighbors while they fit, then checks the result with the final
-    /// tolerance. The facets are left stamped in `search`.
+    /// Adds neighbors while they fit, then tells whether the result is exact,
+    /// with the final tolerance. `None` when not even the first two facets fit.
+    /// The facets are left stamped in `search`, the nearest ones first in the
+    /// cylinder.
     fn extend(
         &self,
         mut cylinder: Cylinder,
         arc_tolerance: f64,
         owner: &[u32],
         search: &mut Search,
-    ) -> Option<Cylinder> {
+    ) -> Option<(Cylinder, bool)> {
         let slack = THIN * self.tolerance + arc_tolerance * cylinder.arc;
         if !cylinder
             .facets
@@ -840,6 +890,10 @@ impl<'a> Curved<'a> {
                 }
             }
         }
+        #[cfg(test)]
+        {
+            search.followed += cylinder.facets.len();
+        }
         self.refit(&mut cylinder, search);
         let slack = THIN * self.tolerance + FINAL_ARC_TOLERANCE * cylinder.arc;
         let exact = self
@@ -850,9 +904,6 @@ impl<'a> Curved<'a> {
                 .facets
                 .iter()
                 .all(|&f| self.fits(&cylinder, f, slack));
-        if !exact {
-            return None;
-        }
         // Along the axis, near the face.
         let center = cylinder
             .facets
@@ -861,7 +912,7 @@ impl<'a> Curved<'a> {
             .sum::<DVec3>()
             / cylinder.facets.len() as f64;
         cylinder.origin += cylinder.axis * (center - cylinder.origin).dot(cylinder.axis);
-        Some(cylinder)
+        Some((cylinder, exact))
     }
 
     /// Whether a link runs along the cylinder.
@@ -1070,12 +1121,29 @@ impl<'a> Curved<'a> {
 struct Search {
     /// Links that need not start another search.
     used: Vec<bool>,
+    /// Links that started a search which found an exact cylinder, but with too
+    /// few sides for the first pass.
+    few_sides: Vec<bool>,
     /// Facets of the cylinder being grown have the current stamp.
     stamps: Vec<u32>,
     stamp: u32,
+    /// Facets of all the cylinders grown so far.
+    #[cfg(test)]
+    followed: usize,
 }
 
 impl Search {
+    fn new(curved: &Curved) -> Self {
+        Self {
+            used: vec![false; curved.links.len()],
+            few_sides: vec![false; curved.links.len()],
+            stamps: vec![0; curved.facets.len()],
+            stamp: 0,
+            #[cfg(test)]
+            followed: 0,
+        }
+    }
+
     fn contains(&self, facet: u32) -> bool {
         self.stamps[facet as usize] == self.stamp
     }
@@ -1651,6 +1719,24 @@ mod tests {
             assert_eq!(faces(&topology), [0, 0, 1], "{sides}");
             assert!(topology.edges().is_empty(), "{sides}");
         }
+    }
+
+    #[test]
+    fn fine_spheres_are_not_searched_from_every_side() {
+        // How many times each facet is followed, on average.
+        let work = |sides: u32| {
+            let mesh = revolve(&sphere_profile(10.0, sides), sides);
+            let tolerance = POSITION_TOLERANCE * model_scale(&mesh.bounds());
+            let edges = mesh_edges(&mesh);
+            let facets = join_coplanar(&mesh, None, &edges, tolerance);
+            let curved = Curved::new(&mesh, None, &facets, &edges, tolerance);
+            let mut search = Search::new(&curved);
+            assert!(curved.find_cylinders(&mut search).is_empty(), "{sides}");
+            search.followed / facets.len()
+        };
+        let (coarse, fine) = (work(100), work(200));
+        // 193 and 320 when every side starts a search.
+        assert!(coarse < 100 && fine < 100, "{coarse} {fine}");
     }
 
     #[test]

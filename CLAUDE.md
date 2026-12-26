@@ -398,6 +398,13 @@ Principles:
   in `scadr`; a second render after a change elsewhere 628 → 24 ms on a model of rounded pierced plates. **Little or no gain on `porta_carte` and
   `separatore`**: their time is in booleans, extrusions and 2D. Verified: 454 tests, clippy, text 239/239, params 17/17, geometry 45 exact, 76
   equivalent, 0 failed; the 121 geometry cases and 10 other models give the same files as before, byte for byte. Not tried in the window.
+- 2026-12-26: **face and edge analysis up to ten times faster on models with fine spheres (on branch `mesher-cache`)**. `geometry::topology` followed every strip of a
+  sphere again from each of its sides, looking for cylinders. Now a failed search also rules out the nearest eighth of what it followed
+  (`RETRY_SPACING`; a quarter already loses small roundings in `separatore`), and the pass for three-sided cylinders looks only where it can find something new.
+  218,000 triangles with `$fn=400` spheres: 42 → 4-5 s; 117,000: 27 → about 2 s; models without fine curved surfaces take the same time as before.
+  Same faces and edges, compared with the old code on 175 models, with and without object labels (127 from the tests, examples and heavy models, 48 random).
+  Verified: 472 tests, text 239/239, params 17/17, geometry 45 exact, 76 equivalent, 0 failed; clippy clean except three `clone()` in the tests of
+  `viewer/src/cube.rs` (new layout). Not tried in the window.
 
 ## Notes for the next milestones
 
